@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-label="mpv for VideoLAN Hero Banner (Dark)">
+  <defs>
+    <linearGradient id="bg-dark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#14091A"/>
+      <stop offset="55%" stop-color="#220E2C"/>
+      <stop offset="100%" stop-color="#3B1045"/>
+    </linearGradient>
+    <linearGradient id="accent-dark" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#9B3AA3"/>
+      <stop offset="50%" stop-color="#C084FC"/>
+      <stop offset="100%" stop-color="#E9D5FF"/>
+    </linearGradient>
+    <linearGradient id="cone-dark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#A855F7"/>
+      <stop offset="100%" stop-color="#6B21A8"/>
+    </linearGradient>
+    <pattern id="grid-dark" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#FFFFFF" stroke-opacity="0.04" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect width="1200" height="320" rx="20" fill="url(#bg-dark)"/>
+  <rect width="1200" height="320" rx="20" fill="url(#grid-dark)"/>
+  <!-- Subtle purple cone emblem -->
+  <g transform="translate(935, 52)" opacity="0.92">
+    <polygon points="88,16 118,16 154,174 52,174" fill="url(#cone-dark)"/>
+    <polygon points="78,60 128,60 135,92 71,92" fill="#E9D5FF" opacity="0.92"/>
+    <polygon points="65,116 141,116 148,148 58,148" fill="#E9D5FF" opacity="0.92"/>
+    <rect x="34" y="170" width="138" height="22" rx="6" fill="#581C87"/>
+    <circle cx="103" cy="104" r="96" fill="none" stroke="#C084FC" stroke-opacity="0.25" stroke-width="2"/>
+  </g>
+  <rect x="80" y="68" width="196" height="28" rx="14" fill="#2E1038" stroke="#6B21A8" stroke-width="1"/>
+  <text x="178" y="86" text-anchor="middle" fill="#D8B4FE" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="600" letter-spacing="1.2">VLC 3.x UI + LIBMPV</text>
+  <text x="80" y="158" fill="#FAF5FF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="56" font-weight="800" letter-spacing="-1">mpv for VideoLAN</text>
+  <text x="80" y="206" fill="#D6C6E0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="400">The authentic VLC 3.0.25 Qt interface powered by libmpv 0.42.0 on Windows.</text>
+  <rect x="80" y="242" width="210" height="4" rx="2" fill="url(#accent-dark)"/>
+</svg>
