@@ -30,6 +30,8 @@
 
 /* Widgets */
 #include "components/controller.hpp"
+
+extern "C" void vlc_mpv_set_fsc_sub_margin( bool visible, int fscHeightPx, int screenHeightPx );
 #include "components/controller_widget.hpp"
 #include "components/interface_widgets.hpp"
 #include "util/buttons/DeckButtonsLayout.hpp"
@@ -793,12 +795,16 @@ FullscreenControllerWidget::FullscreenControllerWidget( intf_thread_t *_p_i, QWi
     i_slow_hide_timeout = 1;
 #endif
     b_fullscreen        = false;
-    i_hide_timeout      = 1;
+    i_hide_timeout      = 2500;
     i_screennumber      = -1;
 
     vout.clear();
 
+#ifdef _WIN32
+    setWindowFlags( Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint );
+#else
     setWindowFlags( Qt::Tool | Qt::FramelessWindowHint | Qt::X11BypassWindowManagerHint );
+#endif
     setAttribute( Qt::WA_ShowWithoutActivating );
     setMinimumWidth( FSC_WIDTH );
     isWideFSC = false;
@@ -871,7 +877,7 @@ void FullscreenControllerWidget::restoreFSC()
         setMinimumWidth( FSC_WIDTH );
         adjustSize();
 
-        if ( targetScreen() < 0 )
+        if ( targetScreen() < 0 || targetScreen() >= QGuiApplication::screens().length() )
             return;
 
         QRect currentRes = QGuiApplication::screens()[ targetScreen() ]->geometry();
@@ -921,10 +927,24 @@ void FullscreenControllerWidget::showFSC()
     restoreFSC();
 
 #if HAVE_TRANSPARENCY
+    if( p_slowHideTimer ) p_slowHideTimer->stop();
     setWindowOpacity( f_opacity );
 #endif
 
     show();
+    raise();
+
+    int scrH = 1080;
+    int scrIdx = targetScreen();
+    if( scrIdx >= 0 && scrIdx < QGuiApplication::screens().length() )
+        scrH = QGuiApplication::screens()[scrIdx]->geometry().height();
+    vlc_mpv_set_fsc_sub_margin( true, height(), scrH );
+}
+
+void FullscreenControllerWidget::hideFSC()
+{
+    hide();
+    vlc_mpv_set_fsc_sub_margin( false, 0, 0 );
 }
 
 /**
@@ -933,7 +953,7 @@ void FullscreenControllerWidget::showFSC()
 void FullscreenControllerWidget::planHideFSC()
 {
     vlc_mutex_lock( &lock );
-    int i_timeout = i_hide_timeout;
+    int i_timeout = i_hide_timeout >= 500 ? i_hide_timeout : 2500;
     vlc_mutex_unlock( &lock );
 
     p_hideTimer->start( i_timeout );
@@ -941,7 +961,7 @@ void FullscreenControllerWidget::planHideFSC()
 #if HAVE_TRANSPARENCY
     b_slow_hide_begin = true;
     i_slow_hide_timeout = i_timeout;
-    p_slowHideTimer->start( i_slow_hide_timeout / 2 );
+    p_slowHideTimer->start( qMax( 25, i_slow_hide_timeout / 2 ) );
 #endif
 }
 
@@ -959,19 +979,20 @@ void FullscreenControllerWidget::slowHideFSC()
 
         p_slowHideTimer->stop();
         /* the last part of time divided to 100 pieces */
-        p_slowHideTimer->start( (int)( i_slow_hide_timeout / 2 / ( windowOpacity() * 100 ) ) );
+        int stepMs = (int)( i_slow_hide_timeout / 2.0 / qMax( 1.0, windowOpacity() * 100.0 ) );
+        p_slowHideTimer->start( qMax( 16, stepMs ) );
 
     }
     else
     {
-         if ( windowOpacity() > 0.0 )
+         if ( windowOpacity() > 0.05 )
          {
              /* we should use 0.01 because of 100 pieces ^^^
                 but than it cannt be done in time */
-             setWindowOpacity( windowOpacity() - 0.02 );
+             setWindowOpacity( qMax( 0.0, windowOpacity() - 0.04 ) );
          }
 
-         if ( windowOpacity() <= 0.0 )
+         if ( windowOpacity() <= 0.05 )
              p_slowHideTimer->stop();
     }
 #endif
@@ -1084,8 +1105,8 @@ bool FullscreenControllerWidget::eventFilter( QObject *watched, QEvent *event )
 
     if ( watched == wParent && event->type() == QEvent::ActivationChange )
     {
-        /* Hide if not active */
-        if ( !wParent->isActiveWindow() && !isActiveWindow() )
+        /* Hide only when user actually switched away from the app while not hovering FSC */
+        if ( !wParent->isActiveWindow() && !isActiveWindow() && !b_mouse_over && !b_fullscreen )
             hideFSC();
     }
 
@@ -1288,7 +1309,7 @@ void FullscreenControllerWidget::fullscreenChanged( vout_thread_t *p_vout,
     {
         msg_Dbg( p_vout, "Qt: Entering Fullscreen" );
         b_fullscreen = true;
-        i_hide_timeout = i_timeout;
+        i_hide_timeout = i_timeout >= 500 ? i_timeout : 2500;
         var_AddCallback( p_vout, "mouse-moved",
                 FullscreenControllerWidgetMouseMoved, this );
     }
@@ -1297,7 +1318,7 @@ void FullscreenControllerWidget::fullscreenChanged( vout_thread_t *p_vout,
     {
         msg_Dbg( p_vout, "Qt: Quitting Fullscreen" );
         b_fullscreen = false;
-        i_hide_timeout = i_timeout;
+        i_hide_timeout = i_timeout >= 500 ? i_timeout : 2500;
         var_DelCallback( p_vout, "mouse-moved",
                 FullscreenControllerWidgetMouseMoved, this );
 

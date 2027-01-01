@@ -292,7 +292,7 @@ protected:
 private slots:
     void showFSC();
     void planHideFSC();
-    void hideFSC() { hide(); }
+    void hideFSC();
     void slowHideFSC();
     void restoreFSC();
     void centerFSC( int );

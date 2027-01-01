@@ -1694,15 +1694,15 @@ void MainInterface::wheelEvent( QWheelEvent *e )
     e->accept();
 }
 
+    /* Guard MainInterface::closeEvent against destroying VideoWidget while libmpv is rendering */
 void MainInterface::closeEvent( QCloseEvent *e )
 {
-//  hide();
+    if ( sysTray )
+        sysTray->hide();
     if ( b_minimalView )
         setMinimalView( false );
-    if( videoWidget )
-        releaseVideoSlot( true );
-    emit askToQuit(); /* ask THEDP to quit, so we have a unique method */
-    /* Accept session quit. Otherwise we break the desktop mamager. */
+    hide();
+    emit askToQuit(); /* stop libmpv first & quit cleanly via main.cpp */
     e->accept();
 }
 
@@ -1725,9 +1725,15 @@ void MainInterface::toolBarConfUpdated()
 void MainInterface::setInterfaceFullScreen( bool fs )
 {
     if( fs )
-        setWindowState( windowState() | Qt::WindowFullScreen );
+    {
+        if( !isFullScreen() )
+            setWindowState( windowState() | Qt::WindowFullScreen );
+    }
     else
-        setWindowState( windowState() & ~Qt::WindowFullScreen );
+    {
+        if( isFullScreen() )
+            setWindowState( windowState() & ~Qt::WindowFullScreen );
+    }
 }
 void MainInterface::toggleInterfaceFullScreen()
 {

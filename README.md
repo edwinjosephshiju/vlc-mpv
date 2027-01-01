@@ -60,7 +60,7 @@ No MSYS2 or developer tools required. The installer bundles `vlc-mpv.exe`, Qt5 p
 3. Launch **mpv for VideoLAN** from the Start Menu or Desktop.
 
 > [!NOTE]
-> Installer SHA-256: `b6d8c236147c875abe5b6c9311fc169e3079c009e97ad21ddb9a4b0eac9c0182`
+> Installer SHA-256: `5ed297e497ef955b441bb25ffa8ebe019b7c95b809eb3acdb862e891335c7d36`
 
 ### Option 2 — Build from Source
 

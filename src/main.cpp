@@ -18,8 +18,10 @@
 
 #ifdef _WIN32
 # include <shobjidl.h>
+# include <windows.h>
 #endif
 
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -117,10 +119,14 @@ int main(int argc, char *argv[])
     /* Install mpv Engine menu, NVIDIA RTX VSR controls, Dark Mode toggle, and global shortcuts */
     vlc_mpv::install_app_features(p_mi, p_intf);
 
-    /* Ensure closing the main window quits cleanly & removes the system tray icon (no ghost cones!) */
-    QObject::connect(p_mi, &MainInterface::askToQuit, &app, [p_mi, &app]() {
-        if (p_mi && p_mi->getSysTray())
-            p_mi->getSysTray()->hide();
+    /* Ensure closing the main window or tray Quit stops playback immediately, hides tray, and exits cleanly */
+    QObject::connect(p_mi, &MainInterface::askToQuit, &app, [p_mi, &engine, &app]() {
+        if (p_mi) {
+            if (p_mi->getSysTray())
+                p_mi->getSysTray()->hide();
+            p_mi->hide();
+        }
+        engine.stopPlaybackForQuit();
         app.quit();
     }, Qt::QueuedConnection);
 
@@ -158,21 +164,31 @@ int main(int argc, char *argv[])
     QString resumeUri = engine.lastSavedResumeUri();
     int64_t resumeTimeUs = engine.lastSavedResumeTimeUs();
 
-    /* Clean shutdown (persists volume & resume position) */
+    /* Clean shutdown (persists volume & resume position, bounded deadline against hung DXGI/D3D11) */
     engine.shutdown();
+    bool shutdownTimedOut = engine.didShutdownTimeout();
     vlc_mpv::set_engine(nullptr);
 
-    DialogsProvider::killInstance();
-    MainInputManager::killInstance();
-    ActionsManager::killInstance();
-
-    /* Re-apply exact resume position so RecentsMRL destructor writes it cleanly */
+    /* Re-apply exact resume position & flush settings BEFORE tearing down singletons */
     if (!resumeUri.isEmpty() && resumeTimeUs > 0) {
         if (RecentsMRL *rec = RecentsMRL::getInstance(p_intf)) {
             rec->addRecent(resumeUri);
             rec->setTime(resumeUri, resumeTimeUs);
         }
     }
+    config_SaveConfigFile(nullptr);
+
+    if (shutdownTimedOut) {
+#ifdef _WIN32
+        TerminateProcess(GetCurrentProcess(), (UINT)rc);
+#else
+        _exit(rc);
+#endif
+    }
+
+    DialogsProvider::killInstance();
+    MainInputManager::killInstance();
+    ActionsManager::killInstance();
     RecentsMRL::killInstance();
 
     delete p_mi;
@@ -184,5 +200,12 @@ int main(int argc, char *argv[])
     vlc_object_release(pl);
     vlc_object_release(libvlc);
     vlc_mpv::core_shutdown();
+
+    /* All settings, resume history, tray icon, and libmpv state are already flushed and destroyed.
+       Bypass Windows LdrShutdownProcess()/nvwgf2umx.dll/libmpv DllMain teardown deadlocks on exit. */
+    std::fflush(nullptr);
+#ifdef _WIN32
+    TerminateProcess(GetCurrentProcess(), (UINT)rc);
+#endif
     return rc;
 }

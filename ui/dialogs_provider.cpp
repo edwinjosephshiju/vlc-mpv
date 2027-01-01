@@ -139,10 +139,29 @@ QString DialogsProvider::getSaveFileName( QWidget *parent,
     return QFileDialog::getSaveFileUrl( parent, caption, dir, filter, selectedFilter, QFileDialog::Options(), schemes).toLocalFile();
 }
 
+#include <atomic>
+#include <QCoreApplication>
+#include <QSystemTrayIcon>
+
 void DialogsProvider::quit()
 {
+    static std::atomic<bool> s_quitting{false};
+    if (s_quitting.exchange(true))
+        return;
     b_isDying = true;
-    libvlc_Quit( p_intf->obj.libvlc );
+    /* Defer quit so any active QSystemTrayIcon/context menu unwinds cleanly on Windows */
+    intf_thread_t *intf = p_intf;
+    QMetaObject::invokeMethod(QCoreApplication::instance(), [intf]() {
+        if (intf && intf->p_sys && intf->p_sys->p_mi) {
+            if (intf->p_sys->p_mi->getSysTray())
+                intf->p_sys->p_mi->getSysTray()->hide();
+            intf->p_sys->p_mi->hide();
+        }
+        if (intf && intf->obj.libvlc)
+            libvlc_Quit(intf->obj.libvlc);
+        else
+            QCoreApplication::quit();
+    }, Qt::QueuedConnection);
 }
 
 void DialogsProvider::customEvent( QEvent *event )

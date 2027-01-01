@@ -95,7 +95,9 @@ public:
     ~MpvEngine();
 
     bool init();
+    void stopPlaybackForQuit();
     void shutdown();
+    bool didShutdownTimeout() const { return m_shutdownTimedOut.load(); }
 
     void attachVideoWindow(void *hwnd);
     void detachVideoWindow();
@@ -204,6 +206,7 @@ public:
     void adjustSubDelayMs(int deltaMs);
     void adjustSubScale(double delta);
     void adjustSubPos(int delta);
+    void setSubFscOffset(bool fscVisible, int fscHeightPx, int screenHeightPx);
     void setAudioDevice(const char *dev);
     QVector<QPair<QString, QString>> listAudioDevices() const;
     void takeSnapshot();
@@ -265,6 +268,9 @@ private:
     GpuInfo m_gpu;
     QThread *m_eventThread = nullptr;
     std::atomic<bool> m_running{false};
+    std::atomic<bool> m_shuttingDown{false};
+    std::atomic<bool> m_shutdownTimedOut{false};
+    std::atomic<bool> m_resumeSavePending{false};
     std::atomic<bool> m_videoAttached{false};
 
     std::atomic<int> m_state{END_S};

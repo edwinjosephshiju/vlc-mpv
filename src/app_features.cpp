@@ -10,6 +10,7 @@
 #include "menus.hpp"
 #include "actions_manager.hpp"
 #include "components/controller.hpp"
+#include "components/interface_widgets.hpp"
 
 #include <QApplication>
 #include <QStyleFactory>
@@ -414,6 +415,12 @@ extern "C" void vlc_mpv_refresh_media_info(void)
     }
 }
 
+extern "C" void vlc_mpv_set_fsc_sub_margin(bool visible, int fscHeightPx, int screenHeightPx)
+{
+    if (auto *e = vlc_mpv::engine())
+        e->setSubFscOffset(visible, fscHeightPx, screenHeightPx);
+}
+
 /* ==================== VLC 3.x Keyboard & Fullscreen Event Filter ==================== */
 VlcMpvEventFilter::VlcMpvEventFilter(MainInterface *mi, intf_thread_t *p_intf, QObject *parent)
     : QObject(parent), m_mi(mi), m_intf(p_intf)
@@ -452,18 +459,36 @@ void VlcMpvEventFilter::setVideoFullscreen(bool fs)
 {
     if (!m_mi) return;
     m_videoFs = fs;
-    /* Call VLC 3.x's genuine video fullscreen slot: hides menuBar, bottom controls, statusBar,
-       expands video edge-to-edge, and enables the floating FullscreenControllerWidget! */
-    QMetaObject::invokeMethod(m_mi, "setVideoFullScreen", Qt::DirectConnection, Q_ARG(bool, fs));
 
-    if (auto *fsc = m_mi->getFullscreenControllerWidget()) {
-        if (fs) {
-            m_lastCursorPos = QCursor::pos();
-            QApplication::postEvent(fsc, new IMEvent(IMEvent::FullscreenControlShow));
-            QApplication::postEvent(fsc, new IMEvent(IMEvent::FullscreenControlPlanHide));
-        } else {
+    auto *fsc = m_mi->getFullscreenControllerWidget();
+    vout_thread_t *p_vout = vlc_mpv::engine() ? vlc_mpv::engine()->currentVout() : nullptr;
+
+    if (!fs) {
+        m_fsMouseTimer.stop();
+        if (fsc) {
+            if (p_vout)
+                fsc->fullscreenChanged(p_vout, false, 2500);
             QApplication::postEvent(fsc, new IMEvent(IMEvent::FullscreenControlHide));
         }
+        vlc_mpv_set_fsc_sub_margin(false, 0, 0);
+    }
+
+    /* Queue VLC 3.x's genuine video fullscreen transition so the key event unwinds cleanly first
+       (prevents Win32/D3D11 re-entrancy freezes when pressing Esc/F then Space). */
+    QMetaObject::invokeMethod(m_mi, "setVideoFullScreen", Qt::QueuedConnection, Q_ARG(bool, fs));
+
+    if (fs && fsc) {
+        m_lastCursorPos = QCursor::pos();
+        if (p_vout)
+            fsc->fullscreenChanged(p_vout, true, 2500);
+        /* Show & raise AFTER setVideoFullScreen(true) commits the fullscreen window/D3D11 swap */
+        QPointer<FullscreenControllerWidget> safeFsc(fsc);
+        QTimer::singleShot(120, this, [this, safeFsc]() {
+            if (!m_videoFs || !safeFsc) return;
+            QApplication::postEvent(safeFsc, new IMEvent(IMEvent::FullscreenControlShow));
+            QApplication::postEvent(safeFsc, new IMEvent(IMEvent::FullscreenControlPlanHide));
+        });
+        m_fsMouseTimer.start();
     }
     if (m_intf && m_intf->p_sys && m_intf->p_sys->p_playlist)
         vlc_mpv::var_set_internal_bool(VLC_OBJECT(m_intf->p_sys->p_playlist), "fullscreen", fs);
@@ -476,11 +501,14 @@ void VlcMpvEventFilter::toggleVideoFullscreen()
 
 void VlcMpvEventFilter::pollFullscreenMouse()
 {
-    if (!m_mi || !m_mi->isFullScreen() || m_mi->menuBar()->isVisible()) return;
+    if (!m_mi || (!m_videoFs && !m_mi->isFullScreen()) || m_mi->menuBar()->isVisible()) return;
     QPoint cur = QCursor::pos();
     if (cur != m_lastCursorPos) {
         m_lastCursorPos = cur;
         if (auto *fsc = m_mi->getFullscreenControllerWidget()) {
+            /* Skip re-planning hide if cursor is already hovering over the floating bar */
+            if (fsc->isVisible() && fsc->geometry().contains(cur))
+                return;
             QApplication::postEvent(fsc, new IMEvent(IMEvent::FullscreenControlShow));
             QApplication::postEvent(fsc, new IMEvent(IMEvent::FullscreenControlPlanHide));
         }
@@ -563,13 +591,15 @@ bool VlcMpvEventFilter::handleKeyPress(QKeyEvent *ke)
     if (aw && aw != m_mi) return false;
 
     /* Exact VLC 3.x Windows default hotkeys (src/libvlc-module.c) */
+    const bool repeat = ke->isAutoRepeat();
     if (key == Qt::Key_Escape) {
+        if (repeat) return true;
         if (m_videoFs || m_mi->isFullScreen()) { setVideoFullscreen(false); return true; }
         return false;
     }
-    if (!ctrl && !alt && key == Qt::Key_F) { toggleVideoFullscreen(); return true; }
-    if (key == Qt::Key_F11) { m_mi->toggleInterfaceFullScreen(); return true; }
-    if (key == Qt::Key_Space) { e->togglePause(); return true; }
+    if (!ctrl && !alt && key == Qt::Key_F) { if (!repeat) toggleVideoFullscreen(); return true; }
+    if (key == Qt::Key_F11) { if (!repeat) m_mi->toggleInterfaceFullScreen(); return true; }
+    if (key == Qt::Key_Space) { if (!repeat) e->togglePause(); return true; }
 
     /* Seeking: VLC Shift=±3s, Alt=±10s, Ctrl=±60s, Ctrl+Alt=±300s, plain Left/Right=±5s */
     if (key == Qt::Key_Left) {
@@ -592,7 +622,7 @@ bool VlcMpvEventFilter::handleKeyPress(QKeyEvent *ke)
     /* Volume: VLC Ctrl+Up/Down (+ plain Up/Down convenience) with native mpv OSD bar */
     if (key == Qt::Key_Up)   { e->setVolume(e->getVolume() + 0.05f); return true; }
     if (key == Qt::Key_Down) { e->setVolume(e->getVolume() - 0.05f); return true; }
-    if (!ctrl && !alt && key == Qt::Key_M) { e->setMute(!e->getMute()); return true; }
+    if (!ctrl && !alt && key == Qt::Key_M) { if (!repeat) e->setMute(!e->getMute()); return true; }
 
     /* Speed: VLC + / - / = / ] / [ */
     if (!ctrl && !alt && (key == Qt::Key_Plus || (key == Qt::Key_Equal && shift))) { e->setSpeed(e->getSpeed() * 1.25); return true; }

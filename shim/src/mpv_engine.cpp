@@ -32,14 +32,20 @@
 #include <QStandardPaths>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <mutex>
+#include <thread>
 
 #ifdef _WIN32
 # include <dxgi.h>
+# include <windows.h>
 #endif
 
 /* ==================== DXGI GPU detection (auto NVIDIA RTX VSR) ==================== */
@@ -505,6 +511,7 @@ MpvEngine::MpvEngine(intf_thread_t *intf, playlist_t *pl)
     m_voutWindow = (vout_window_t *)vlc_object_create(VLC_OBJECT(m_vout), sizeof(vout_window_t));
     m_voutWindow->psz_object_type = "vout_window";
     m_voutWindow->type = VOUT_WINDOW_TYPE_HWND;
+    vlc_mpv::var_set_internal_int(VLC_OBJECT(m_vout), "mouse-hide-timeout", 2500);
     populateChoices();
 }
 
@@ -866,25 +873,67 @@ void MpvEngine::setNvidiaVsr(bool enabled, double scale, const QString &mode, bo
                             : QString("NVIDIA RTX VSR: OFF"));
 }
 
+void MpvEngine::stopPlaybackForQuit()
+{
+    m_shuttingDown = true;
+    m_running = false;
+    if (m_mpv) {
+        const char *cmd[] = { "quit", nullptr };
+        mpv_command_async(m_mpv, 0, cmd);
+        mpv_wakeup(m_mpv);
+    }
+}
+
 void MpvEngine::shutdown()
 {
+    m_shuttingDown = true;
     saveCurrentResumeTime(true);
     if (config_GetInt(nullptr, "volume-save")) {
         config_PutFloat(nullptr, "vlc-mpv-saved-volume", m_volume.load());
         config_SaveConfigFile(nullptr);
     }
 
-    if (!m_running.exchange(false)) return;
-    if (m_mpv) mpv_wakeup(m_mpv);
-    if (m_eventThread) {
-        m_eventThread->wait(3000);
+    bool wasRunning = m_running.exchange(false);
+    mpv_handle *mpv = m_mpv;
+    m_mpv = nullptr;
+    m_videoAttached = false;
+
+    if (mpv) {
+        const char *cmd[] = { "quit", nullptr };
+        mpv_command_async(mpv, 0, cmd);
+        mpv_wakeup(mpv);
+    }
+
+    if (wasRunning && m_eventThread) {
+        if (!m_eventThread->wait(1200)) {
+            m_shutdownTimedOut = true;
+            m_eventThread->terminate();
+            m_eventThread->wait(200);
+        }
         delete m_eventThread;
         m_eventThread = nullptr;
     }
-    detachVideoWindow();
-    if (m_mpv) {
-        mpv_terminate_destroy(m_mpv);
-        m_mpv = nullptr;
+
+    if (mpv) {
+        /* Tear down libmpv with a strict deadline so a wedged D3D11/DXGI/WASAPI thread
+           can never leave an orphaned vlc-mpv.exe process behind in Task Manager. */
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        auto mtx = std::make_shared<std::mutex>();
+        auto cv = std::make_shared<std::condition_variable>();
+        std::thread([mpv, done, mtx, cv]() {
+            mpv_terminate_destroy(mpv);
+            {
+                std::lock_guard<std::mutex> lk(*mtx);
+                done->store(true);
+            }
+            cv->notify_all();
+        }).detach();
+
+        std::unique_lock<std::mutex> lk(*mtx);
+        if (!cv->wait_for(lk, std::chrono::milliseconds(1500), [&]() { return done->load(); })) {
+            m_shutdownTimedOut = true;
+            msg_Warn(m_intf, "mpv_terminate_destroy timed out after 1500ms; exiting cleanly");
+        }
     }
 }
 
@@ -910,17 +959,27 @@ void MpvEngine::saveCurrentResumeTime(bool force)
         m_lastResumeTimeUs = saveUs;
     }
 
-    RecentsMRL *rec = RecentsMRL::getInstance(m_intf);
-    if (rec) {
-        auto updateFn = [rec, uri, saveUs]() {
-            rec->addRecent(uri);
-            rec->setTime(uri, saveUs);
-            rec->addRecent(uri); /* persists to vlc-qt-interface.ini while preserving updated time */
-        };
-        if (QThread::currentThread() == rec->thread())
-            updateFn();
-        else
-            QMetaObject::invokeMethod(rec, updateFn, Qt::QueuedConnection);
+    if (m_shuttingDown && !force) return;
+
+    if (QCoreApplication *app = QCoreApplication::instance()) {
+        if (force && QThread::currentThread() == app->thread()) {
+            if (RecentsMRL *rec = RecentsMRL::getInstance(m_intf)) {
+                rec->addRecent(uri);
+                rec->setTime(uri, saveUs);
+            }
+            return;
+        }
+        /* Coalesce async saves so eventLoop never floods the GUI thread */
+        if (!force && m_resumeSavePending.exchange(true))
+            return;
+        intf_thread_t *intf = m_intf;
+        QMetaObject::invokeMethod(app, [this, intf, uri, saveUs, force]() {
+            if (!force) m_resumeSavePending = false;
+            if (RecentsMRL *rec = RecentsMRL::getInstance(intf)) {
+                rec->addRecent(uri);
+                rec->setTime(uri, saveUs);
+            }
+        }, Qt::QueuedConnection);
     }
 }
 
@@ -965,16 +1024,17 @@ void MpvEngine::attachVideoWindow(void *hwnd)
 void MpvEngine::detachVideoWindow()
 {
     if (m_videoAttached.exchange(false)) {
-        if (m_intf && m_intf->p_sys && m_intf->p_sys->p_mi) {
-            auto *mi = m_intf->p_sys->p_mi;
-            if (QThread::currentThread() == mi->thread())
-                mi->releaseVideo();
-            else
-                QMetaObject::invokeMethod(mi, [mi]() { mi->releaseVideo(); }, Qt::QueuedConnection);
-        }
-        if (m_mpv) {
+        if (m_mpv && !m_shuttingDown) {
             int64_t zero = 0;
-            mpv_set_property(m_mpv, "wid", MPV_FORMAT_INT64, &zero);
+            mpv_set_property_async(m_mpv, 0, "wid", MPV_FORMAT_INT64, &zero);
+        }
+        if (m_intf && m_intf->p_sys && m_intf->p_sys->p_mi && !m_shuttingDown) {
+            auto *mi = m_intf->p_sys->p_mi;
+            /* Never call mi->releaseVideo() on the GUI thread — askReleaseVideo uses BlockingQueuedConnection! */
+            if (QThread::currentThread() == mi->thread())
+                mi->releaseVideoSlot(true);
+            else
+                QMetaObject::invokeMethod(mi, "releaseVideoSlot", Qt::QueuedConnection, Q_ARG(bool, true));
         }
     }
 }
@@ -1159,7 +1219,6 @@ void MpvEngine::play()
 void MpvEngine::pause()
 {
     if (!m_mpv) return;
-    saveCurrentResumeTime(true);
     int flag = 1;
     mpv_set_property_async(m_mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
 }
@@ -1168,7 +1227,7 @@ void MpvEngine::togglePause()
 {
     if (!m_mpv) return;
     if (m_state == END_S) { play(); return; }
-    saveCurrentResumeTime(true);
+    /* Strictly non-blocking on GUI thread: never run QSettings::sync() inside a Space keypress */
     const char *cmd[] = { "cycle", "pause", nullptr };
     mpv_command_async(m_mpv, 0, cmd);
 }
@@ -1176,7 +1235,6 @@ void MpvEngine::togglePause()
 void MpvEngine::setPaused(bool p)
 {
     if (!m_mpv) return;
-    if (p) saveCurrentResumeTime(true);
     int flag = p ? 1 : 0;
     mpv_set_property_async(m_mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
 }
@@ -1686,6 +1744,27 @@ void MpvEngine::adjustSubPos(int delta)
     setPropertyInt("sub-pos", next);
     config_PutInt(nullptr, "mpv-sub-pos", next);
     showOsdText(QString("Sub pos: %1").arg(next), 1200);
+}
+
+void MpvEngine::setSubFscOffset(bool fscVisible, int fscHeightPx, int screenHeightPx)
+{
+    if (!m_mpv || m_shuttingDown) return;
+    /* Compute DPI-independent lift so subtitles sit cleanly above VLC's floating fullscreen bar.
+       Never mutates the user's saved mpv-sub-pos config, and uses strictly async mpv calls (0ms GUI block). */
+    int64_t basePos = std::clamp((int64_t)config_GetInt(nullptr, "mpv-sub-pos"), (int64_t)0, (int64_t)150);
+    int64_t targetPos = basePos;
+    int64_t targetMarginY = 22;
+
+    if (fscVisible && fscHeightPx > 0 && screenHeightPx > 0) {
+        double ratio = std::clamp((double)(fscHeightPx + 18) / (double)screenHeightPx, 0.05, 0.25);
+        int64_t liftPct = (int64_t)std::ceil(ratio * 100.0);
+        targetPos = std::clamp(basePos - liftPct, (int64_t)0, (int64_t)100);
+        /* Also bump sub-margin-y for SRT/libass bottom-aligned subtitles when sitting inside black bars */
+        targetMarginY = 22 + (int64_t)std::ceil(ratio * 720.0);
+    }
+
+    mpv_set_property_async(m_mpv, 0, "sub-margin-y", MPV_FORMAT_INT64, &targetMarginY);
+    mpv_set_property_async(m_mpv, 0, "sub-pos", MPV_FORMAT_INT64, &targetPos);
 }
 
 void MpvEngine::setAudioDevice(const char *dev)
@@ -2228,8 +2307,10 @@ void MpvEngine::handleEvent(const mpv_event *ev)
 void MpvEngine::eventLoop()
 {
     while (m_running) {
-        mpv_event *ev = mpv_wait_event(m_mpv, 0.25);
-        if (!m_running) break;
+        mpv_handle *mpv = m_mpv;
+        if (!mpv) break;
+        mpv_event *ev = mpv_wait_event(mpv, 0.25);
+        if (!m_running || !m_mpv) break;
         if (!ev || ev->event_id == MPV_EVENT_NONE) continue;
         if (ev->event_id == MPV_EVENT_SHUTDOWN) break;
         handleEvent(ev);
