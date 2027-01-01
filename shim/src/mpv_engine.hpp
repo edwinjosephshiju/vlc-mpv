@@ -120,6 +120,12 @@ public:
     int64_t getPropertyInt(const char *name, int64_t def = 0) const;
     bool getPropertyBool(const char *name, bool def = false) const;
 
+    /* GLSL Shaders */
+    QString shadersDir() const;
+    QStringList activeGlslShaders() const;
+    void setGlslShaders(const QStringList &paths);
+    void applyGlslShaders();
+
     /* Playback control */
     void loadFile(const char *uri, bool append = false, bool playNow = true);
     void play();

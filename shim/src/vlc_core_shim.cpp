@@ -3,6 +3,7 @@
 #include <vlc_common.h>
 #include <vlc_variables.h>
 #include <vlc_configuration.h>
+#include <vlc_config_cat.h>
 #include <vlc_modules.h>
 #include <vlc_url.h>
 #include <vlc_charset.h>
@@ -271,7 +272,9 @@ static void init_default_config()
     addFloat("mpv-sharpen", 0.0f, -2.0f, 5.0f, "Sharpen filter strength");
     addFloat("mpv-panscan", 0.0f, 0.0f, 1.0f, "Pan-and-scan");
     addStr("mpv-custom-vf", "", "Custom video filter chain");
+    addStr("mpv-glsl-shaders", "", "Active GLSL shader files (semicolon-separated)");
     addStr("mpv-custom-af", "", "Custom audio filter chain");
+    addStr("mpv-audio-device", "auto", "Audio output device");
     addStr("mpv-audio-channels", "auto", "Audio output channels");
     addBool("mpv-audio-pitch-correction", true, "Audio pitch correction");
     addBool("mpv-audio-exclusive", false, "Exclusive audio output");
@@ -301,6 +304,7 @@ static void init_default_config()
     addBool("mpv-nvidia-true-hdr", false, "Enable NVIDIA RTX Video HDR");
 
     /* Appearance & Theme */
+    addBool("vlc-mpv-follow-system-theme", false, "Follow Windows system theme");
     addStr("vlc-mpv-theme", "system", "Theme mode (system, light, dark)");
     addStr("vlc-mpv-accent", "#ff8800", "UI accent color");
     addFloat("vlc-mpv-saved-volume", 1.0f, 0.0f, 3.0f, "Last saved volume");
@@ -1077,10 +1081,21 @@ void config_PutInt(vlc_object_t *, const char *name, int64_t val)
             free(bands);
         }
     }
-    /* Sync VLC's built-in "Use a dark palette" checkbox live with the actual Light/Dark theme */
+    /* Sync VLC's built-in "Use a dark palette" / follow-system checkbox live with Light/Dark theme */
     if (strcmp(name, "qt-dark-palette") == 0) {
         QMetaObject::invokeMethod(QCoreApplication::instance(), [val]() {
-            vlc_mpv_apply_dark_flag(val != 0);
+            if (config_GetInt(nullptr, "vlc-mpv-follow-system-theme") == 0)
+                vlc_mpv_apply_dark_flag(val != 0);
+        }, Qt::QueuedConnection);
+    } else if (strcmp(name, "vlc-mpv-follow-system-theme") == 0) {
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [val]() {
+            if (val != 0) {
+                QSettings reg("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", QSettings::NativeFormat);
+                bool sysDark = reg.value("AppsUseLightTheme", 1).toInt() == 0;
+                vlc_mpv_apply_dark_flag(sysDark);
+            } else {
+                vlc_mpv_apply_dark_flag(config_GetInt(nullptr, "qt-dark-palette") != 0);
+            }
         }, Qt::QueuedConnection);
     }
 }
@@ -1181,6 +1196,8 @@ ssize_t config_GetIntChoices(vlc_object_t *, const char *name, int64_t **values,
     static const IntOpt kLoopFilt[] = { {0, "None"}, {1, "Non-ref"}, {2, "Bidir"}, {3, "Non-key"}, {4, "All"} };
     static const IntOpt kAviIdx[]   = { {0, "Ask for action"}, {1, "Always fix"}, {2, "Never fix"}, {3, "Force index creation"} };
     static const IntOpt kPassthru[] = { {0, "Disabled"}, {1, "Enabled"}, {2, "Enabled (AC3/DTS only)"} };
+    static const IntOpt kRotate[]   = { {0, "0°"}, {90, "90°"}, {180, "180°"}, {270, "270°"} };
+    static const IntOpt kOsdLevel[] = { {0, "0 - Disabled"}, {1, "1 - Seek/Volume/User"}, {2, "2 - + Current Time"}, {3, "3 - + Duration"} };
 
     if (strcmp(name, "qt-continue") == 0)                 { opts = kContinue;  count = 3; }
     else if (strcmp(name, "qt-notification") == 0)        { opts = kNotif;     count = 3; }
@@ -1192,6 +1209,8 @@ ssize_t config_GetIntChoices(vlc_object_t *, const char *name, int64_t **values,
     else if (strcmp(name, "avcodec-skiploopfilter") == 0) { opts = kLoopFilt;  count = 5; }
     else if (strcmp(name, "avi-index") == 0)              { opts = kAviIdx;    count = 4; }
     else if (strcmp(name, "mmdevice-passthrough") == 0)   { opts = kPassthru;  count = 3; }
+    else if (strcmp(name, "mpv-rotate") == 0)             { opts = kRotate;    count = 4; }
+    else if (strcmp(name, "mpv-osd-level") == 0)          { opts = kOsdLevel;  count = 4; }
 
     if (count > 0 && opts) {
         *values = (int64_t *)malloc(sizeof(int64_t) * count);
@@ -1222,15 +1241,52 @@ ssize_t config_GetPszChoices(vlc_object_t *, const char *name, char ***values, c
     static const StrOpt kReplay[]   = { {"none", "None"}, {"track", "Track"}, {"album", "Album"} };
     static const StrOpt kSubEnc[]   = { {"", "Default (UTF-8 / Auto)"}, {"UTF-8", "Universal (UTF-8)"}, {"Windows-1252", "Western European (Windows-1252)"}, {"ISO-8859-1", "Western European (Latin-1)"}, {"Shift_JIS", "Japanese (Shift JIS)"}, {"GB18030", "Chinese Simplified (GB18030)"} };
     static const StrOpt kVisu[]     = { {"none", "Disable"} };
+    static const StrOpt kMpvVo[]    = { {"gpu-next", "gpu-next (recommended)"}, {"gpu", "gpu"}, {"d3d11", "d3d11"}, {"direct3d", "direct3d"} };
+    static const StrOpt kMpvApi[]   = { {"d3d11", "d3d11"}, {"vulkan", "vulkan"}, {"opengl", "opengl"}, {"auto", "auto"} };
+    static const StrOpt kMpvHwdec[] = { {"d3d11va", "d3d11va"}, {"nvdec", "nvdec"}, {"d3d11va-copy", "d3d11va-copy"}, {"nvdec-copy", "nvdec-copy"}, {"auto-safe", "auto-safe"}, {"auto", "auto"}, {"no", "no"} };
+    static const StrOpt kMpvProf[]  = { {"high-quality", "high-quality"}, {"default", "default"}, {"fast", "fast"}, {"gpu-hq", "gpu-hq"} };
+    static const StrOpt kMpvScale[] = { {"spline36", "spline36"}, {"ewa_lanczos", "ewa_lanczos"}, {"ewa_lanczossharp", "ewa_lanczossharp"}, {"lanczos", "lanczos"}, {"mitchell", "mitchell"}, {"catmull_rom", "catmull_rom"}, {"bilinear", "bilinear"}, {"nearest", "nearest"} };
+    static const StrOpt kMpvCScale[]= { {"spline36", "spline36"}, {"ewa_lanczos", "ewa_lanczos"}, {"mitchell", "mitchell"}, {"catmull_rom", "catmull_rom"}, {"bilinear", "bilinear"} };
+    static const StrOpt kMpvDScale[]= { {"mitchell", "mitchell"}, {"hermite", "hermite"}, {"spline36", "spline36"}, {"catmull_rom", "catmull_rom"}, {"bilinear", "bilinear"} };
+    static const StrOpt kMpvTScale[]= { {"oversample", "oversample"}, {"linear", "linear"}, {"mitchell", "mitchell"}, {"sphinx", "sphinx"}, {"bicubic", "bicubic"} };
+    static const StrOpt kMpvTM[]    = { {"auto", "auto"}, {"bt.2446a", "bt.2446a"}, {"spline", "spline"}, {"bt.2390", "bt.2390"}, {"reinhard", "reinhard"}, {"hable", "hable"}, {"mobius", "mobius"}, {"clip", "clip"} };
+    static const StrOpt kMpvSync[]  = { {"audio", "audio"}, {"display-resample", "display-resample"}, {"display-tempo", "display-tempo"}, {"display-adrop", "display-adrop"}, {"desync", "desync"} };
+    static const StrOpt kMpvDrop[]  = { {"vo", "vo"}, {"decoder", "decoder"}, {"decoder+vo", "decoder+vo"}, {"no", "no"} };
+    static const StrOpt kMpvDith[]  = { {"auto", "auto"}, {"8", "8"}, {"10", "10"}, {"no", "no"} };
+    static const StrOpt kMpvVsr[]   = { {"nvidia", "NVIDIA RTX VSR (nvidia)"}, {"intel", "Intel VSR (intel)"}, {"standard", "Standard D3D11 (standard)"} };
+    static const StrOpt kMpvCh[]    = { {"auto", "auto"}, {"auto-safe", "auto-safe"}, {"stereo", "stereo"}, {"mono", "mono"}, {"5.1", "5.1"}, {"7.1", "7.1"} };
+    static const StrOpt kMpvSubA[]  = { {"fuzzy", "fuzzy"}, {"exact", "exact"}, {"all", "all"}, {"no", "no"} };
+    static const StrOpt kMpvAss[]   = { {"no", "no"}, {"scale", "scale"}, {"force", "force"}, {"strip", "strip"} };
+    static const StrOpt kAspect[]   = { {"", "Default"}, {"16:9", "16:9"}, {"4:3", "4:3"}, {"1:1", "1:1"}, {"16:10", "16:10"}, {"2.35:1", "2.35:1"}, {"2.39:1", "2.39:1"}, {"21:9", "21:9"} };
+    static const StrOpt kCrop[]     = { {"", "Default"}, {"16:9", "16:9"}, {"4:3", "4:3"}, {"1:1", "1:1"}, {"16:10", "16:10"}, {"2.35:1", "2.35:1"} };
 
-    if (strcmp(name, "avcodec-hw") == 0)                 { opts = kHwdec;     count = 5; }
-    else if (strcmp(name, "deinterlace-mode") == 0)      { opts = kDeintMode; count = 7; }
-    else if (strcmp(name, "snapshot-format") == 0)       { opts = kShotFmt;   count = 4; }
-    else if (strcmp(name, "vout") == 0)                  { opts = kVout;      count = 4; }
-    else if (strcmp(name, "aout") == 0)                  { opts = kAout;      count = 2; }
-    else if (strcmp(name, "audio-replay-gain-mode") == 0){ opts = kReplay;    count = 3; }
-    else if (strcmp(name, "subsdec-encoding") == 0)      { opts = kSubEnc;    count = 6; }
-    else if (strcmp(name, "audio-visual") == 0)          { opts = kVisu;      count = 1; }
+    if (strcmp(name, "avcodec-hw") == 0)                  { opts = kHwdec;     count = 5; }
+    else if (strcmp(name, "deinterlace-mode") == 0)       { opts = kDeintMode; count = 7; }
+    else if (strcmp(name, "snapshot-format") == 0 ||
+             strcmp(name, "mpv-screenshot-format") == 0)  { opts = kShotFmt;   count = 4; }
+    else if (strcmp(name, "vout") == 0)                   { opts = kVout;      count = 4; }
+    else if (strcmp(name, "aout") == 0)                   { opts = kAout;      count = 2; }
+    else if (strcmp(name, "audio-replay-gain-mode") == 0) { opts = kReplay;    count = 3; }
+    else if (strcmp(name, "subsdec-encoding") == 0)       { opts = kSubEnc;    count = 6; }
+    else if (strcmp(name, "audio-visual") == 0)           { opts = kVisu;      count = 1; }
+    else if (strcmp(name, "mpv-vo") == 0)                 { opts = kMpvVo;     count = 4; }
+    else if (strcmp(name, "mpv-gpu-api") == 0)            { opts = kMpvApi;    count = 4; }
+    else if (strcmp(name, "mpv-hwdec") == 0)              { opts = kMpvHwdec;  count = 7; }
+    else if (strcmp(name, "mpv-profile") == 0)            { opts = kMpvProf;   count = 4; }
+    else if (strcmp(name, "mpv-scale") == 0)              { opts = kMpvScale;  count = 8; }
+    else if (strcmp(name, "mpv-cscale") == 0)             { opts = kMpvCScale; count = 5; }
+    else if (strcmp(name, "mpv-dscale") == 0)             { opts = kMpvDScale; count = 5; }
+    else if (strcmp(name, "mpv-tscale") == 0)             { opts = kMpvTScale; count = 5; }
+    else if (strcmp(name, "mpv-tone-mapping") == 0)       { opts = kMpvTM;     count = 8; }
+    else if (strcmp(name, "mpv-video-sync") == 0)         { opts = kMpvSync;   count = 5; }
+    else if (strcmp(name, "mpv-framedrop") == 0)          { opts = kMpvDrop;   count = 4; }
+    else if (strcmp(name, "mpv-dither-depth") == 0)       { opts = kMpvDith;   count = 4; }
+    else if (strcmp(name, "mpv-nvidia-vsr-mode") == 0)    { opts = kMpvVsr;    count = 3; }
+    else if (strcmp(name, "mpv-audio-channels") == 0)     { opts = kMpvCh;     count = 6; }
+    else if (strcmp(name, "mpv-sub-auto") == 0)           { opts = kMpvSubA;   count = 4; }
+    else if (strcmp(name, "mpv-sub-ass-override") == 0)   { opts = kMpvAss;    count = 4; }
+    else if (strcmp(name, "aspect-ratio") == 0)           { opts = kAspect;    count = 8; }
+    else if (strcmp(name, "crop") == 0)                   { opts = kCrop;      count = 6; }
 
     if (count > 0 && opts) {
         *values = (char **)malloc(sizeof(char *) * count);
@@ -1266,18 +1322,45 @@ void config_RemoveIntf(vlc_object_t *, const char *) {}
 const char *config_CategoryNameGet(int cat)
 {
     switch (cat) {
-        case 1: return "Interface";
-        case 2: return "Audio";
-        case 3: return "Video";
-        case 4: return "Input / Codecs";
-        case 5: return "Stream output";
-        case 6: return "Playlist";
-        case 7: return "Advanced";
+        case CAT_INTERFACE: return "Interface";
+        case CAT_AUDIO: return "Audio";
+        case CAT_VIDEO: return "Video";
+        case CAT_INPUT: return "Input / Codecs";
+        case CAT_SOUT: return "Stream output";
+        case CAT_PLAYLIST: return "Playlist";
+        case CAT_ADVANCED: return "Advanced";
+        case SUBCAT_INTERFACE_GENERAL: return "Interface";
+        case SUBCAT_INTERFACE_MAIN: return "Main interfaces";
+        case SUBCAT_AUDIO_GENERAL: return "Audio";
+        case SUBCAT_AUDIO_AFILTER: return "Filters & Loudnorm";
+        case SUBCAT_VIDEO_GENERAL: return "Video";
+        case SUBCAT_VIDEO_VOUT: return "NVIDIA RTX VSR & mpv Renderer";
+        case SUBCAT_VIDEO_VFILTER: return "Color & Filters";
+        case SUBCAT_VIDEO_SUBPIC: return "Subtitles / OSD (libass)";
+        case SUBCAT_INPUT_GENERAL: return "Cache & Streaming (yt-dlp)";
+        case SUBCAT_PLAYLIST_GENERAL: return "Playlist";
+        case SUBCAT_ADVANCED_MISC: return "Advanced (mpv Engine)";
         default: return "General";
     }
 }
 
-const char *config_CategoryHelpGet(int) { return ""; }
+const char *config_CategoryHelpGet(int cat)
+{
+    switch (cat) {
+        case SUBCAT_VIDEO_VOUT:
+            return "Configure NVIDIA RTX Video Super Resolution, RTX Video HDR, mpv GPU renderer, and scalers. Changes to vo / GPU API take full effect after restart.";
+        case SUBCAT_VIDEO_SUBPIC:
+            return "Configure libass subtitle rendering, styling, auto-loading, and OSD options backed by libmpv.";
+        case SUBCAT_INPUT_GENERAL:
+            return "Configure demuxer cache, read-ahead buffering, hardware decoding, and yt-dlp streaming quality.";
+        case SUBCAT_AUDIO_AFILTER:
+            return "Configure loudness normalization, equalizer, and custom FFmpeg/mpv audio filter chains.";
+        case SUBCAT_ADVANCED_MISC:
+            return "Only functional options backed by libmpv or the Qt UI are listed here.";
+        default:
+            return "";
+    }
+}
 
 char *config_GetUserDir(vlc_userdir_t type)
 {
@@ -1333,7 +1416,221 @@ const char *module_get_help(const module_t *m) { return m ? m->psz_help : ""; }
 const char *module_get_capability(const module_t *m) { return m ? m->psz_capability : ""; }
 int module_get_score(const module_t *m) { return m ? m->i_score : 0; }
 module_t *module_get_main(void) { return &g_mainMod; }
-module_config_t *module_config_get(const module_t *, unsigned *n) { if (n) *n = 0; return nullptr; }
+static QVector<module_config_t> g_advPrefsTable;
+static QHash<int, QByteArray> g_advPrefsStrings;
+
+static void adv_add_cat(int cat) {
+    module_config_t c{};
+    c.i_type = CONFIG_CATEGORY;
+    c.value.i = cat;
+    g_advPrefsTable.append(c);
+}
+
+static void adv_add_subcat(int subcat) {
+    module_config_t c{};
+    c.i_type = CONFIG_SUBCATEGORY;
+    c.value.i = subcat;
+    g_advPrefsTable.append(c);
+}
+
+static void adv_add_sec(const char *title) {
+    module_config_t c{};
+    c.i_type = CONFIG_SECTION;
+    c.psz_text = const_cast<char *>(title);
+    g_advPrefsTable.append(c);
+}
+
+static void adv_add_opt(const char *name, bool hasList = false, uint8_t typeOverride = 0) {
+    auto it = g_configItems.find(name);
+    if (it == g_configItems.end()) return;
+    module_config_t c = *it.value();
+    if (typeOverride != 0) c.i_type = typeOverride;
+    if (hasList) {
+        if (IsConfigStringType(c.i_type)) c.list.psz_cb = "cb";
+        else if (IsConfigIntegerType(c.i_type)) c.list.i_cb = "cb";
+    }
+    g_advPrefsTable.append(c);
+}
+
+static void adv_sync_values() {
+    for (int i = 0; i < g_advPrefsTable.size(); i++) {
+        module_config_t &c = g_advPrefsTable[i];
+        if (!CONFIG_ITEM(c.i_type) || !c.psz_name) continue;
+        if (g_settings && g_settings->contains(c.psz_name)) {
+            if (IsConfigIntegerType(c.i_type))
+                c.value.i = g_settings->value(c.psz_name).toLongLong();
+            else if (IsConfigFloatType(c.i_type))
+                c.value.f = g_settings->value(c.psz_name).toFloat();
+            else if (IsConfigStringType(c.i_type)) {
+                g_advPrefsStrings[i] = g_settings->value(c.psz_name).toString().toUtf8();
+                c.value.psz = g_advPrefsStrings[i].data();
+            }
+        } else {
+            auto it = g_configItems.find(c.psz_name);
+            if (it != g_configItems.end()) {
+                c.value = it.value()->value;
+                if (IsConfigStringType(c.i_type) && c.value.psz) {
+                    g_advPrefsStrings[i] = QByteArray(c.value.psz);
+                    c.value.psz = g_advPrefsStrings[i].data();
+                }
+            }
+        }
+    }
+}
+
+module_config_t *module_config_get(const module_t *m, unsigned *n)
+{
+    if (m != &g_mainMod) {
+        if (n) *n = 0;
+        return nullptr;
+    }
+    QMutexLocker lk(&g_cfgMutex);
+    if (g_advPrefsTable.isEmpty()) {
+        g_advPrefsTable.reserve(128);
+
+        /* Interface */
+        adv_add_cat(CAT_INTERFACE);
+        adv_add_subcat(SUBCAT_INTERFACE_GENERAL);
+        adv_add_sec("Appearance && Window");
+        adv_add_opt("qt-dark-palette");
+        adv_add_opt("vlc-mpv-follow-system-theme");
+        adv_add_opt("qt-video-autoresize");
+        adv_add_opt("qt-fs-controller");
+        adv_add_opt("qt-pause-minimized");
+        adv_add_opt("qt-system-tray");
+        adv_add_opt("qt-minimal-view");
+        adv_add_opt("qt-notification", true);
+        adv_add_opt("qt-auto-raise", true);
+        adv_add_sec("Continue Watching && History");
+        adv_add_opt("qt-recentplay");
+        adv_add_opt("qt-continue", true);
+        adv_add_opt("vlc-mpv-resume-timeout");
+        adv_add_opt("qt-max-volume");
+
+        /* Audio */
+        adv_add_cat(CAT_AUDIO);
+        adv_add_subcat(SUBCAT_AUDIO_GENERAL);
+        adv_add_sec("Output && Playback");
+        adv_add_opt("mpv-audio-channels", true);
+        adv_add_opt("mpv-audio-pitch-correction");
+        adv_add_opt("mpv-audio-exclusive");
+        adv_add_opt("volume-save");
+        adv_add_opt("audio-language");
+        adv_add_opt("qt-max-volume");
+        adv_add_subcat(SUBCAT_AUDIO_AFILTER);
+        adv_add_sec("Filters && Normalization");
+        adv_add_opt("mpv-loudnorm");
+        adv_add_opt("equalizer-enable");
+        adv_add_opt("equalizer-preamp");
+        adv_add_opt("equalizer-bands");
+        adv_add_opt("mpv-custom-af");
+
+        /* Video */
+        adv_add_cat(CAT_VIDEO);
+        adv_add_subcat(SUBCAT_VIDEO_GENERAL);
+        adv_add_sec("Display && Geometry");
+        adv_add_opt("fullscreen");
+        adv_add_opt("video-on-top");
+        adv_add_opt("autoscale");
+        adv_add_opt("aspect-ratio", true);
+        adv_add_opt("crop", true);
+        adv_add_opt("deinterlace", true);
+        adv_add_opt("deinterlace-mode", true);
+        adv_add_opt("mpv-panscan");
+        adv_add_opt("mpv-rotate", true);
+        adv_add_opt("mpv-flip-h");
+        adv_add_opt("mpv-flip-v");
+        adv_add_opt("mpv-sharpen");
+        adv_add_opt("mpv-custom-vf");
+        adv_add_sec("Screenshots");
+        adv_add_opt("mpv-screenshot-format", true);
+        adv_add_opt("mpv-screenshot-dir", false, CONFIG_ITEM_DIRECTORY);
+        adv_add_opt("mpv-screenshot-template");
+
+        adv_add_subcat(SUBCAT_VIDEO_VOUT);
+        adv_add_sec("NVIDIA RTX Video Super Resolution && Video HDR");
+        adv_add_opt("mpv-nvidia-vsr-auto");
+        adv_add_opt("mpv-nvidia-vsr-upscale-only");
+        adv_add_opt("mpv-nvidia-vsr-scale");
+        adv_add_opt("mpv-nvidia-vsr-mode", true);
+        adv_add_opt("mpv-nvidia-true-hdr");
+        adv_add_sec("mpv GPU Renderer && Scaling");
+        adv_add_opt("mpv-vo", true);
+        adv_add_opt("mpv-gpu-api", true);
+        adv_add_opt("mpv-hwdec", true);
+        adv_add_opt("mpv-profile", true);
+        adv_add_opt("mpv-scale", true);
+        adv_add_opt("mpv-cscale", true);
+        adv_add_opt("mpv-dscale", true);
+        adv_add_opt("mpv-tscale", true);
+        adv_add_opt("mpv-tone-mapping", true);
+        adv_add_opt("mpv-video-sync", true);
+        adv_add_opt("mpv-framedrop", true);
+        adv_add_opt("mpv-dither-depth", true);
+        adv_add_opt("mpv-deband");
+        adv_add_opt("mpv-interpolation");
+        adv_add_opt("mpv-hdr-compute-peak");
+        adv_add_opt("mpv-target-colorspace-hint");
+        adv_add_opt("mpv-icc-profile-auto");
+        adv_add_opt("mpv-glsl-shaders");
+
+        adv_add_subcat(SUBCAT_VIDEO_SUBPIC);
+        adv_add_sec("libass Subtitles");
+        adv_add_opt("mpv-sub-visibility");
+        adv_add_opt("mpv-sub-scale");
+        adv_add_opt("mpv-sub-pos");
+        adv_add_opt("mpv-sub-auto", true);
+        adv_add_opt("mpv-sub-ass-override", true);
+        adv_add_opt("mpv-sub-font", false, CONFIG_ITEM_FONT);
+        adv_add_opt("mpv-sub-bold");
+        adv_add_opt("mpv-sub-border-size");
+        adv_add_opt("mpv-sub-shadow-offset");
+        adv_add_opt("sub-language");
+        adv_add_opt("subsdec-encoding", true);
+        adv_add_sec("On Screen Display (OSD)");
+        adv_add_opt("osd");
+        adv_add_opt("mpv-osd-level", true);
+        adv_add_opt("video-title-show");
+
+        /* Input / Codecs */
+        adv_add_cat(CAT_INPUT);
+        adv_add_subcat(SUBCAT_INPUT_GENERAL);
+        adv_add_sec("Demuxer Cache && Streaming (yt-dlp)");
+        adv_add_opt("mpv-cache-mb");
+        adv_add_opt("mpv-cache-secs");
+        adv_add_opt("mpv-ytdl-format");
+        adv_add_sec("Hardware Decoding && Frame Drop");
+        adv_add_opt("avcodec-hw", true);
+        adv_add_opt("skip-frames");
+        adv_add_opt("drop-late-frames");
+
+        /* Playlist */
+        adv_add_cat(CAT_PLAYLIST);
+        adv_add_subcat(SUBCAT_PLAYLIST_GENERAL);
+        adv_add_sec("Playback Behavior");
+        adv_add_opt("mpv-keep-open");
+        adv_add_opt("loop");
+        adv_add_opt("repeat");
+        adv_add_opt("random");
+        adv_add_opt("playlist-autostart");
+        adv_add_opt("qt-recentplay");
+        adv_add_opt("qt-continue", true);
+
+        /* Advanced */
+        adv_add_cat(CAT_ADVANCED);
+        adv_add_subcat(SUBCAT_ADVANCED_MISC);
+        adv_add_sec("mpv Engine Diagnostics && Overrides");
+        adv_add_opt("mpv-osd-level", true);
+        adv_add_opt("mpv-keep-open");
+        adv_add_opt("mpv-custom-vf");
+        adv_add_opt("mpv-custom-af");
+        adv_add_opt("mpv-screenshot-template");
+        adv_add_opt("mpv-ytdl-format");
+    }
+    adv_sync_values();
+    if (n) *n = (unsigned)g_advPrefsTable.size();
+    return g_advPrefsTable.data();
+}
 void module_config_free(module_config_t *) {}
 bool module_is_main(const module_t *m) { return m == &g_mainMod; }
 

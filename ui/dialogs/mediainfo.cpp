@@ -37,6 +37,8 @@
 #include <QLabel>
 #include <QPushButton>
 
+extern "C" void vlc_mpv_refresh_media_info(void);
+
 /* This Dialog has two main modes:
     - General Mode that shows the current Played item, and the stats
     - Single mode that shows the info on ONE SINGLE Item on the playlist
@@ -139,6 +141,12 @@ MediaInfoDialog::~MediaInfoDialog()
 
 void MediaInfoDialog::showTab( panel i_tab = META_PANEL )
 {
+    vlc_mpv_refresh_media_info();
+    if( isMainInputInfo && THEMIM->getInput() )
+    {
+        if( input_item_t *cur = input_GetItem( THEMIM->getInput() ) )
+            updateAllTabs( cur );
+    }
     infoTabW->setCurrentIndex( i_tab );
     show();
 }

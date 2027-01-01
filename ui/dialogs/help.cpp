@@ -98,12 +98,16 @@ AboutDialog::AboutDialog( intf_thread_t *_p_intf)
         titleColor = QStringLiteral("color:#353535;");
     }
 
-    ui.version->setText(qfu( " " VERSION_MESSAGE ) );
-    ui.title->setText("<html><head/><body><p><span style=\" font-size:26pt;" + titleColor + "\"> " + qtr( "VLC media player" ) + " </span></p></body></html>");
-    QString translatedString = qtr( "<p>VLC media player is a free and open source media player, encoder, and streamer made by the volunteers of the <a href=\"http://www.videolan.org/\"><span style=\" text-decoration: underline; color:#0057ae;\">VideoLAN</span></a> community.</p><p>VLC uses its internal codecs, works on essentially every popular platform, and can read almost all files, CDs, DVDs, network streams, capture cards and other media formats!</p><p><a href=\"http://www.videolan.org/contribute/\"><span style=\" text-decoration: underline; color:#0057ae;\">Help and join us!</span></a>" );
-    if ( var_InheritBool( p_intf, "qt-dark-palette" ) )
-        translatedString.remove(QLatin1String("#0057ae"));
-    ui.MainBlabla->setText("<html><head/><body>" + translatedString + "</p></body> </html>");
+    ui.version->setText( qfu( " 3.x UI + libmpv engine" ) );
+    ui.title->setText("<html><head/><body><p><span style=\" font-size:24pt;" + titleColor + "\"> mpv for VideoLAN </span></p></body></html>");
+    QString repoUrl = QStringLiteral("https://github.com/edwinjosephshiju/vlc-mpv");
+    QString aboutHtml = QString(
+        "<p><b>mpv for VideoLAN</b> (<code>vlc-mpv</code>) pairs the original VLC 3.x Qt interface with the <b>libmpv</b> playback engine, including automatic NVIDIA RTX Video Super Resolution, GLSL shader support, native mpv OSD bars, and Continue Watching.</p>"
+        "<p>Source repository: <a href=\"%1\"><span style=\" text-decoration: underline; color:%2;\">%1</span></a></p>"
+        "<p>Built on the open-source work of <a href=\"https://www.videolan.org/\"><span style=\" text-decoration: underline; color:%2;\">VideoLAN (VLC)</span></a> and <a href=\"https://mpv.io/\"><span style=\" text-decoration: underline; color:%2;\">mpv</span></a>.</p>"
+    ).arg( repoUrl, linkColor );
+    ui.MainBlabla->setText("<html><head/><body>" + aboutHtml + "</body></html>");
+    ui.MainBlabla->setOpenExternalLinks( true );
 
 #if 0
     if( QDate::currentDate().dayOfYear() >= QT_XMAS_JOKE_DAY && var_InheritBool( p_intf, "qt-icon-change" ) )
@@ -170,7 +174,7 @@ bool AboutDialog::eventFilter(QObject *obj, QEvent *event)
             }
             else
             {
-                ui.version->setText(qfu( " " VERSION_MESSAGE ) );
+                ui.version->setText( qfu( " 3.x UI + libmpv engine" ) );
                 b_advanced = false;
             }
             return true;

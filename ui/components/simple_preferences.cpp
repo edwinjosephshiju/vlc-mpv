@@ -30,6 +30,17 @@
 #include "qt.hpp"
 #include "components/simple_preferences.hpp"
 #include "components/preferences_widgets.hpp"
+#include "mpv_engine.hpp"
+#include "../../src/mpv_features_dialog.hpp"
+
+#include <QGroupBox>
+#include <QFormLayout>
+#include <QDoubleSpinBox>
+#include <QTableWidget>
+#include <QLineEdit>
+#include <QSpinBox>
+#include <QComboBox>
+#include <QCheckBox>
 
 #include <vlc_config_cat.h>
 #include <vlc_configuration.h>
@@ -243,6 +254,7 @@ SPrefsCatList::SPrefsCatList( intf_thread_t *_p_intf, QWidget *_parent ) :
     button->setAutoExclusive( true );                                       \
     connect( button, &QToolButton::clicked, mapper, QOverload<>::of(&QSignalMapper::map) ); \
     mapper->setMapping( button, numb );                                     \
+    m_buttons[numb] = button;                                               \
     layout->addWidget( button );
 
     ADD_CATEGORY( SPrefsInterface, qtr("Interface"), qtr("Interface Settings"),
@@ -257,6 +269,8 @@ SPrefsCatList::SPrefsCatList( intf_thread_t *_p_intf, QWidget *_parent ) :
                   cone_input_64, 4 );
     ADD_CATEGORY( SPrefsHotkeys, qtr("Hotkeys"), qtr("Configure Hotkeys"),
                   cone_hotkeys_64, 5 );
+    ADD_CATEGORY( SPrefsMpvEngine, qtr("mpv Engine"), qtr("mpv Engine & NVIDIA RTX Settings"),
+                  mpv_64, 6 );
 
 #undef ADD_CATEGORY
 
@@ -265,8 +279,14 @@ SPrefsCatList::SPrefsCatList( intf_thread_t *_p_intf, QWidget *_parent ) :
     layout->setSpacing( 1 );
 
     setSizePolicy(QSizePolicy::MinimumExpanding,QSizePolicy::Preferred);
-    setMinimumWidth( ICON_HEIGHT * 6 + 10 );
+    setMinimumWidth( ICON_HEIGHT * 7 + 10 );
     setLayout( layout );
+}
+
+void SPrefsCatList::setCurrentCategory( int index )
+{
+    if( index >= 0 && index < SPrefsMax && m_buttons[index] )
+        m_buttons[index]->setChecked( true );
 }
 
 void SPrefsCatList::switchPanel( int i )
@@ -439,6 +459,60 @@ SPrefsPanel::SPrefsPanel( intf_thread_t *_p_intf, QWidget *_parent,
                             snapshotsFormat );
 
             updateVideoOptions( ui.outputModule->currentIndex() );
+
+            /* Hide dead VLC-only video output stubs */
+            ui.voutLabel->hide();
+            ui.outputModule->hide();
+            ui.directXBox->hide();
+            ui.kvaBox->hide();
+            ui.prefixLabel->hide();
+            ui.snapshotsPrefix->hide();
+
+            /* mpv Geometry, Filters & Screenshots */
+            {
+                QGroupBox *mpvVidBox = new QGroupBox( qtr("mpv Geometry, Filters && Screenshots"), panel );
+                QFormLayout *gf = new QFormLayout( mpvVidBox );
+                auto *panscan = new QDoubleSpinBox( mpvVidBox );
+                panscan->setRange( 0.0, 1.0 ); panscan->setSingleStep( 0.05 );
+                panscan->setValue( config_GetFloat( nullptr, "mpv-panscan" ) );
+                auto *rotate = new QComboBox( mpvVidBox );
+                rotate->addItems( { "0", "90", "180", "270" } );
+                rotate->setCurrentText( QString::number( (int)config_GetInt( nullptr, "mpv-rotate" ) ) );
+                auto *flipH = new QCheckBox( qtr("Flip Horizontal (hflip)"), mpvVidBox );
+                flipH->setChecked( config_GetInt( nullptr, "mpv-flip-h" ) != 0 );
+                auto *flipV = new QCheckBox( qtr("Flip Vertical (vflip)"), mpvVidBox );
+                flipV->setChecked( config_GetInt( nullptr, "mpv-flip-v" ) != 0 );
+                auto *flipsRow = new QHBoxLayout();
+                flipsRow->addWidget( flipH ); flipsRow->addWidget( flipV );
+                auto *sharpen = new QDoubleSpinBox( mpvVidBox );
+                sharpen->setRange( -2.0, 5.0 ); sharpen->setSingleStep( 0.1 );
+                sharpen->setValue( config_GetFloat( nullptr, "mpv-sharpen" ) );
+                auto *cropCB = new QComboBox( mpvVidBox );
+                cropCB->addItems( { "", "16:9", "4:3", "1:1", "16:10", "2.35:1" } );
+                if( char *cv = config_GetPsz( nullptr, "crop" ) ) { cropCB->setCurrentText( qfu(cv) ); free(cv); }
+                auto *shotTpl = new QLineEdit( mpvVidBox );
+                if( char *sv = config_GetPsz( nullptr, "mpv-screenshot-template" ) ) { shotTpl->setText( qfu(sv) ); free(sv); }
+                auto *customVf = new QLineEdit( mpvVidBox );
+                customVf->setPlaceholderText( "e.g. eq=contrast=1.1,hqdn3d" );
+                if( char *vfv = config_GetPsz( nullptr, "mpv-custom-vf" ) ) { customVf->setText( qfu(vfv) ); free(vfv); }
+                gf->addRow( qtr("Pan-Scan:"), panscan );
+                gf->addRow( qtr("Rotation (°):"), rotate );
+                gf->addRow( qtr("Flip:"), flipsRow );
+                gf->addRow( qtr("Sharpen:"), sharpen );
+                gf->addRow( qtr("Crop Override:"), cropCB );
+                gf->addRow( qtr("Screenshot Template:"), shotTpl );
+                gf->addRow( qtr("Custom vf Chain:"), customVf );
+                if( auto *vlay = qobject_cast<QVBoxLayout *>( ui.videoZone->layout() ) )
+                    vlay->insertWidget( vlay->count() > 0 ? vlay->count() - 1 : 0, mpvVidBox );
+                optionWidgets["mpvPanscan"] = panscan;
+                optionWidgets["mpvRotate"] = rotate;
+                optionWidgets["mpvFlipH"] = flipH;
+                optionWidgets["mpvFlipV"] = flipV;
+                optionWidgets["mpvSharpen"] = sharpen;
+                optionWidgets["mpvCrop"] = cropCB;
+                optionWidgets["mpvShotTpl"] = shotTpl;
+                optionWidgets["mpvCustomVf"] = customVf;
+            }
          END_SPREFS_CAT;
 
         /******************************
@@ -630,6 +704,71 @@ SPrefsPanel::SPrefsPanel( intf_thread_t *_p_intf, QWidget *_parent,
             /* Volume Label */
             updateAudioVolume( ui.defaultVolume->value() ); // First time init
 
+            /* Hide dead VLC-only audio output stubs */
+            ui.outputLabel->hide();
+            ui.outputModule->hide();
+            ui.fileControl->hide();
+            ui.spdifBox->hide();
+            ui.visuLabel->hide();
+            ui.visualisation->hide();
+            ui.mmdevicePassthroughLabel->hide();
+            ui.mmdevicePassthroughBox->hide();
+            if( optionWidgets["directxL"] ) optionWidgets["directxL"]->hide();
+            if( optionWidgets["directxW"] ) optionWidgets["directxW"]->hide();
+            if( optionWidgets["waveoutL"] ) optionWidgets["waveoutL"]->hide();
+            if( optionWidgets["waveoutW"] ) optionWidgets["waveoutW"]->hide();
+            if( optionWidgets["mmdeviceL"] ) optionWidgets["mmdeviceL"]->hide();
+            if( optionWidgets["mmdeviceW"] ) optionWidgets["mmdeviceW"]->hide();
+            ui.outputAudioBox->hide();
+
+            /* mpv Audio Engine & Filters */
+            {
+                QGroupBox *mpvAudBox = new QGroupBox( qtr("mpv Audio Engine && Filters"), panel );
+                QFormLayout *af = new QFormLayout( mpvAudBox );
+                auto *audDev = new QComboBox( mpvAudBox );
+                if( auto *e = vlc_mpv::engine() ) {
+                    for( const auto &d : e->listAudioDevices() )
+                        audDev->addItem( d.second, d.first );
+                }
+                if( audDev->count() == 0 ) audDev->addItem( "Auto", "auto" );
+                if( char *dv = config_GetPsz( nullptr, "mpv-audio-device" ) ) {
+                    int idx = audDev->findData( qfu(dv) );
+                    if( idx >= 0 ) audDev->setCurrentIndex( idx );
+                    free(dv);
+                }
+                auto *audCh = new QComboBox( mpvAudBox );
+                audCh->addItems( { "auto", "auto-safe", "stereo", "mono", "5.1", "7.1" } );
+                if( char *ch = config_GetPsz( nullptr, "mpv-audio-channels" ) ) { audCh->setCurrentText( qfu(ch) ); free(ch); }
+                auto *volMax = new QSpinBox( mpvAudBox );
+                volMax->setRange( 100, 300 ); volMax->setSuffix( "%" );
+                volMax->setValue( (int)config_GetInt( nullptr, "qt-max-volume" ) );
+                auto *pitchCorr = new QCheckBox( qtr("Pitch correction when changing playback speed"), mpvAudBox );
+                pitchCorr->setChecked( config_GetInt( nullptr, "mpv-audio-pitch-correction" ) != 0 );
+                auto *audExcl = new QCheckBox( qtr("Exclusive audio mode (WASAPI)"), mpvAudBox );
+                audExcl->setChecked( config_GetInt( nullptr, "mpv-audio-exclusive" ) != 0 );
+                auto *loudnorm = new QCheckBox( qtr("Enable loudness normalization (FFmpeg loudnorm)"), mpvAudBox );
+                loudnorm->setChecked( config_GetInt( nullptr, "mpv-loudnorm" ) != 0 );
+                auto *customAf = new QLineEdit( mpvAudBox );
+                customAf->setPlaceholderText( "e.g. dynaudnorm,acompressor" );
+                if( char *afv = config_GetPsz( nullptr, "mpv-custom-af" ) ) { customAf->setText( qfu(afv) ); free(afv); }
+                af->addRow( qtr("Audio Output Device:"), audDev );
+                af->addRow( qtr("Channels:"), audCh );
+                af->addRow( qtr("Maximum Volume:"), volMax );
+                af->addRow( pitchCorr );
+                af->addRow( audExcl );
+                af->addRow( loudnorm );
+                af->addRow( qtr("Custom af Chain:"), customAf );
+                if( auto *alay = qobject_cast<QVBoxLayout *>( ui.audioZone->layout() ) )
+                    alay->insertWidget( alay->count() > 0 ? alay->count() - 1 : 0, mpvAudBox );
+                optionWidgets["mpvAudDev"] = audDev;
+                optionWidgets["mpvAudCh"] = audCh;
+                optionWidgets["mpvVolMax"] = volMax;
+                optionWidgets["mpvPitchCorr"] = pitchCorr;
+                optionWidgets["mpvAudExcl"] = audExcl;
+                optionWidgets["mpvLoudnorm"] = loudnorm;
+                optionWidgets["mpvCustomAf"] = customAf;
+            }
+
         END_SPREFS_CAT;
 
         /* Input and Codecs Panel Implementation */
@@ -731,6 +870,57 @@ SPrefsPanel::SPrefsPanel( intf_thread_t *_p_intf, QWidget *_parent,
                 ui.cachingCombo->findData( QVariant( i_cache ) ) );
 #undef TestCaC
 
+            /* Hide dead VLC-only input/codec stubs */
+            ui.DVDLabel->hide();
+            ui.DVDDeviceComboBox->hide();
+            ui.groupBox->hide();
+            ui.x264Label->hide();
+            ui.tuneBox->hide();
+            ui.presetBox->hide();
+            ui.x264profileLabel->hide();
+            ui.profileBox->hide();
+            ui.levelBox->hide();
+            ui.aviLabel->hide();
+            ui.AviRepair->hide();
+            ui.ppLabel->hide();
+            ui.PostProcLevel->hide();
+            ui.filterLabel->hide();
+            ui.loopFilterBox->hide();
+            ui.label_2->hide();
+            ui.cachingCombo->hide();
+
+            /* mpv Demuxer Cache & Streaming (yt-dlp) */
+            {
+                QGroupBox *mpvNetBox = new QGroupBox( qtr("Demuxer Cache && Streaming (mpv / yt-dlp)"), panel );
+                QFormLayout *nf = new QFormLayout( mpvNetBox );
+                auto *cacheMb = new QSpinBox( mpvNetBox );
+                cacheMb->setRange( 10, 4096 ); cacheMb->setSuffix( " MiB" );
+                cacheMb->setValue( (int)config_GetInt( nullptr, "mpv-cache-mb" ) );
+                auto *cacheSecs = new QSpinBox( mpvNetBox );
+                cacheSecs->setRange( 0, 3600 ); cacheSecs->setSuffix( " s" );
+                cacheSecs->setValue( (int)config_GetInt( nullptr, "mpv-cache-secs" ) );
+                auto *ytdlFmt = new QComboBox( mpvNetBox );
+                ytdlFmt->setEditable( true );
+                ytdlFmt->addItems( {
+                    "bestvideo[height<=?1080]+bestaudio/best",
+                    "bestvideo[height<=?2160]+bestaudio/best",
+                    "bestvideo[height<=?1440]+bestaudio/best",
+                    "bestvideo[height<=?720]+bestaudio/best",
+                    "bestvideo[height<=?480]+bestaudio/best",
+                    "bestaudio/best",
+                    "best"
+                } );
+                if( char *yv = config_GetPsz( nullptr, "mpv-ytdl-format" ) ) { ytdlFmt->setEditText( qfu(yv) ); free(yv); }
+                nf->addRow( qtr("Demuxer Max Cache:"), cacheMb );
+                nf->addRow( qtr("Read-Ahead Seconds:"), cacheSecs );
+                nf->addRow( qtr("yt-dlp Format:"), ytdlFmt );
+                if( auto *playout = panel->layout() )
+                    playout->addWidget( mpvNetBox );
+                optionWidgets["mpvCacheMb"] = cacheMb;
+                optionWidgets["mpvCacheSecs"] = cacheSecs;
+                optionWidgets["mpvYtdlFmt"] = ytdlFmt;
+            }
+
         END_SPREFS_CAT;
         /*******************
          * Interface Panel *
@@ -820,12 +1010,11 @@ SPrefsPanel::SPrefsPanel( intf_thread_t *_p_intf, QWidget *_parent,
 			// Connecting the stateChanged signal of the checkbox
 			connect(ui.qtdark, &QCheckBox::stateChanged, ui.stylesCombo, [combobox = ui.stylesCombo](const int state) {
 				if (state == Qt::CheckState::Checked) {
-					// Set the current style to "Fusion"
 					combobox->setCurrentText(QStringLiteral("Fusion"));
-					// Apply the dark palette
 					applyDarkPalette();
 				} else {
-					// Remove the custom palette and revert to the default
+					if (QStyle *win = QStyleFactory::create(QStringLiteral("windowsvista")))
+						QApplication::setStyle(win);
 					QApplication::setPalette(QApplication::style()->standardPalette());
 				}
 			});
@@ -895,6 +1084,47 @@ SPrefsPanel::SPrefsPanel( intf_thread_t *_p_intf, QWidget *_parent,
                     recentlyPlayedFilters );
             CONFIG_GENERIC( "qt-auto-raise", IntegerList, ui.autoRaiseLabel, autoRaiseComboBox );
 
+            /* Hide dead VLC-only interface stubs (skins, Windows file assoc) */
+            ui.qt->hide();
+            ui.skins->hide();
+            ui.line->hide();
+            ui.skinsLabel->hide();
+            ui.skinFileLabel->hide();
+            ui.fileSkin->hide();
+            ui.skinBrowse->hide();
+            ui.osGroupBox->hide();
+
+            /* Theme & Continue Watching (mpv) */
+            {
+                QGroupBox *mpvIntfBox = new QGroupBox( qtr("Theme && Continue Watching (mpv)"), panel );
+                QFormLayout *intfF = new QFormLayout( mpvIntfBox );
+                auto *followSys = new QCheckBox( qtr("Follow Windows system theme (overrides 'Use a dark palette')"), mpvIntfBox );
+                bool sysOn = config_GetInt( nullptr, "vlc-mpv-follow-system-theme" ) != 0;
+                followSys->setChecked( sysOn );
+                ui.qtdark->setEnabled( !sysOn );
+                connect( followSys, &QCheckBox::toggled, ui.qtdark, [dk = ui.qtdark]( bool checked ) {
+                    dk->setEnabled( !checked );
+                } );
+                auto *keepOpen = new QCheckBox( qtr("Keep player open after playback ends"), mpvIntfBox );
+                keepOpen->setChecked( config_GetInt( nullptr, "mpv-keep-open" ) != 0 );
+                auto *resTimeout = new QSpinBox( mpvIntfBox );
+                resTimeout->setRange( 3, 60 ); resTimeout->setSuffix( " s" );
+                resTimeout->setValue( (int)config_GetInt( nullptr, "vlc-mpv-resume-timeout" ) );
+                auto *osdLvl = new QSpinBox( mpvIntfBox );
+                osdLvl->setRange( 0, 3 );
+                osdLvl->setValue( (int)config_GetInt( nullptr, "mpv-osd-level" ) );
+                intfF->addRow( followSys );
+                intfF->addRow( keepOpen );
+                intfF->addRow( qtr("Resume Banner Timeout:"), resTimeout );
+                intfF->addRow( qtr("OSD Level (0-3):"), osdLvl );
+                if( auto *playout = panel->layout() )
+                    playout->addWidget( mpvIntfBox );
+                optionWidgets["mpvFollowSys"] = followSys;
+                optionWidgets["mpvKeepOpen"] = keepOpen;
+                optionWidgets["mpvResumeTimeout"] = resTimeout;
+                optionWidgets["mpvOsdLevel"] = osdLvl;
+            }
+
         END_SPREFS_CAT;
 
         START_SPREFS_CAT( Subtitles,
@@ -932,52 +1162,130 @@ SPrefsPanel::SPrefsPanel( intf_thread_t *_p_intf, QWidget *_parent,
             optionWidgets["shadowCB"] = ui.shadowCheck;
             optionWidgets["backgroundCB"] = ui.backgroundCheck;
 
+            /* libass Subtitle Rendering (mpv) */
+            {
+                QGroupBox *mpvSubBox = new QGroupBox( qtr("libass Subtitle Rendering (mpv)"), panel );
+                QFormLayout *sf = new QFormLayout( mpvSubBox );
+                auto *subVis = new QCheckBox( qtr("Show subtitles by default"), mpvSubBox );
+                subVis->setChecked( config_GetInt( nullptr, "mpv-sub-visibility" ) != 0 );
+                auto *subScale = new QDoubleSpinBox( mpvSubBox );
+                subScale->setRange( 0.2, 4.0 ); subScale->setSingleStep( 0.1 );
+                subScale->setValue( config_GetFloat( nullptr, "mpv-sub-scale" ) );
+                auto *subPos = new QSpinBox( mpvSubBox );
+                subPos->setRange( 0, 150 );
+                subPos->setValue( (int)config_GetInt( nullptr, "mpv-sub-pos" ) );
+                auto *subAuto = new QComboBox( mpvSubBox );
+                subAuto->addItems( { "fuzzy", "exact", "all", "no" } );
+                if( char *sa = config_GetPsz( nullptr, "mpv-sub-auto" ) ) { subAuto->setCurrentText( qfu(sa) ); free(sa); }
+                auto *assOvr = new QComboBox( mpvSubBox );
+                assOvr->addItems( { "no", "scale", "force", "strip" } );
+                if( char *ao = config_GetPsz( nullptr, "mpv-sub-ass-override" ) ) { assOvr->setCurrentText( qfu(ao) ); free(ao); }
+                auto *subFont = new QLineEdit( mpvSubBox );
+                if( char *ft = config_GetPsz( nullptr, "mpv-sub-font" ) ) { subFont->setText( qfu(ft) ); free(ft); }
+                auto *subBold = new QCheckBox( qtr("Bold subtitle text"), mpvSubBox );
+                subBold->setChecked( config_GetInt( nullptr, "mpv-sub-bold" ) != 0 );
+                auto *subBorder = new QDoubleSpinBox( mpvSubBox );
+                subBorder->setRange( 0.0, 10.0 ); subBorder->setSingleStep( 0.5 );
+                subBorder->setValue( config_GetFloat( nullptr, "mpv-sub-border-size" ) );
+                auto *subShadow = new QDoubleSpinBox( mpvSubBox );
+                subShadow->setRange( 0.0, 10.0 ); subShadow->setSingleStep( 0.5 );
+                subShadow->setValue( config_GetFloat( nullptr, "mpv-sub-shadow-offset" ) );
+                sf->addRow( subVis );
+                sf->addRow( qtr("Subtitle Scale:"), subScale );
+                sf->addRow( qtr("Vertical Position (0-150):"), subPos );
+                sf->addRow( qtr("Auto-Load Mode:"), subAuto );
+                sf->addRow( qtr("ASS Style Override:"), assOvr );
+                sf->addRow( qtr("Font Family:"), subFont );
+                sf->addRow( subBold );
+                sf->addRow( qtr("Outline Thickness:"), subBorder );
+                sf->addRow( qtr("Shadow Offset:"), subShadow );
+                if( auto *slay = qobject_cast<QVBoxLayout *>( ui.spuZone->layout() ) )
+                    slay->addWidget( mpvSubBox );
+                optionWidgets["mpvSubVis"] = subVis;
+                optionWidgets["mpvSubScale"] = subScale;
+                optionWidgets["mpvSubPos"] = subPos;
+                optionWidgets["mpvSubAuto"] = subAuto;
+                optionWidgets["mpvAssOvr"] = assOvr;
+                optionWidgets["mpvSubFont"] = subFont;
+                optionWidgets["mpvSubBold"] = subBold;
+                optionWidgets["mpvSubBorder"] = subBorder;
+                optionWidgets["mpvSubShadow"] = subShadow;
+            }
+
         END_SPREFS_CAT;
 
         case SPrefsHotkeys:
         {
-            p_config = config_FindConfig( "key-play" );
+            QVBoxLayout *vLayout = new QVBoxLayout( panel );
+            panel_label->setText( qtr( "Keyboard Shortcuts (VLC 3.x + mpv)" ) );
+            auto *tbl = new QTableWidget( panel );
+            tbl->setColumnCount( 2 );
+            tbl->setHorizontalHeaderLabels( { qtr("Shortcut"), qtr("Action") } );
+            tbl->horizontalHeader()->setStretchLastSection( true );
+            tbl->verticalHeader()->setVisible( false );
+            tbl->setEditTriggers( QAbstractItemView::NoEditTriggers );
+            tbl->setAlternatingRowColors( true );
 
-            QGridLayout *gLayout = new QGridLayout;
-            panel->setLayout( gLayout );
-            int line = 0;
+            static const char *rows[][2] = {
+                {"F / Double-Click", "Toggle Video Fullscreen (VLC floating controller)"},
+                {"Esc", "Exit Fullscreen"},
+                {"F11", "Toggle Interface Fullscreen"},
+                {"Space", "Play / Pause"},
+                {"Ctrl+Up / Up", "Volume +5% (with mpv OSD bar)"},
+                {"Ctrl+Down / Down", "Volume -5% (with mpv OSD bar)"},
+                {"Mouse Wheel", "Volume ±5% (Shift: Seek ±5s, Ctrl: Sub scale)"},
+                {"M", "Mute / Unmute"},
+                {"Left / Right", "Seek -5s / +5s (with mpv OSD bar)"},
+                {"Shift + Left / Right", "Extra-short jump -3s / +3s"},
+                {"Alt + Left / Right", "Short jump -10s / +10s"},
+                {"Ctrl + Left / Right", "Medium jump -60s / +60s"},
+                {"Ctrl+Alt + Left / Right", "Long jump -300s / +300s"},
+                {"+ / - / =", "Speed Faster / Slower / Normal (1.0x)"},
+                {"] / [", "Fine Speed +0.1x / -0.1x"},
+                {"N / P", "Next / Previous Playlist Item"},
+                {"Shift+N / Shift+P", "Next / Previous Chapter"},
+                {"S / Shift+S", "Stop / Take Snapshot"},
+                {"E", "Frame Step Forward"},
+                {"T", "Show Time / Position OSD"},
+                {"L / R", "Cycle Loop Mode / Toggle Random"},
+                {"B / Shift+A", "Cycle Audio Track / Cycle Audio Device"},
+                {"V / Shift+V / Alt+V", "Cycle Sub / Toggle Sub / Reverse Sub"},
+                {"J / K", "Audio Delay -50ms / +50ms"},
+                {"G / H", "Subtitle Delay -50ms / +50ms"},
+                {"Ctrl+0", "Reset Subtitle Scale to 100%"},
+                {"A / C / O", "Cycle Aspect Ratio / Crop / Toggle Autoscale"},
+                {"D / Shift+D", "Cycle Deinterlace / Mode"},
+                {"Z / Shift+Z", "Cycle Zoom / Reset Zoom"},
+                {"Alt+1 / 2 / 3 / 4", "Zoom 1:4 / 1:2 / 1:1 / 2:1"},
+                {"Alt+R/C/D/F (+Shift)", "Crop / Uncrop Top/Bottom/Left/Right"},
+                {"Ctrl+L / Ctrl+H / Ctrl+W", "Playlist / Minimal View / Clear Playlist"},
+                {"Ctrl+E / Ctrl+P", "Effects & Filters / VLC Preferences"},
+                {"Ctrl+O / Ctrl+N / Ctrl+T", "Open File / Open URL / Jump to Time"},
+                {"Ctrl+I / Ctrl+J / Ctrl+M", "Media Info / Codec Info / Messages"},
+                {"Ctrl+Alt+V", "Toggle NVIDIA RTX Video Super Resolution"},
+                {"Ctrl+Alt+P", "Open Preferences (mpv Engine tab)"},
+                {"Ctrl+D", "Toggle VLC Dark Mode"},
+                {"I / Shift+I / Ctrl+Shift+I", "Toggle FSC (FS) / mpv OSD Stats / Stats Window"},
+                {"` or ~", "Open mpv Command Console"},
+                {"Ctrl+Q", "Quit"},
+            };
+            tbl->setRowCount( (int)ARRAY_SIZE( rows ) );
+            for( int i = 0; i < (int)ARRAY_SIZE( rows ); i++ ) {
+                tbl->setItem( i, 0, new QTableWidgetItem( rows[i][0] ) );
+                tbl->setItem( i, 1, new QTableWidgetItem( rows[i][1] ) );
+            }
+            tbl->resizeColumnToContents( 0 );
+            vLayout->addWidget( tbl );
+            break;
+        }
 
-            panel_label->setText( qtr( "Configure Hotkeys" ) );
-            control = new KeySelectorControl( VLC_OBJECT(p_intf), p_config, this );
-            control->insertIntoExistingGrid( gLayout, line );
-            controls.append( control );
-
-            line++;
-
-            QFrame *sepline = new QFrame;
-            sepline->setFrameStyle(QFrame::HLine | QFrame::Sunken);
-            gLayout->addWidget( sepline, line, 0, 1, -1 );
-
-            line++;
-
-            p_config = config_FindConfig( "hotkeys-y-wheel-mode" );
-            control = new IntegerListConfigControl( VLC_OBJECT(p_intf),
-                    p_config, this, false );
-            control->insertIntoExistingGrid( gLayout, line );
-            controls.append( control );
-
-            line++;
-
-            p_config = config_FindConfig( "hotkeys-x-wheel-mode" );
-            control = new IntegerListConfigControl( VLC_OBJECT(p_intf),
-                    p_config, this, false );
-            control->insertIntoExistingGrid( gLayout, line );
-            controls.append( control );
-
-#ifdef _WIN32
-            line++;
-
-            p_config = config_FindConfig( "qt-disable-volume-keys" );
-            control = new BoolConfigControl( VLC_OBJECT(p_intf), p_config, this );
-            control->insertIntoExistingGrid( gLayout, line );
-            controls.append( control );
-#endif
-
+        case SPrefsMpvEngine:
+        {
+            QVBoxLayout *vLayout = new QVBoxLayout( panel );
+            panel_label->setText( qtr( "mpv Engine & NVIDIA RTX Settings" ) );
+            auto *mpvPrefs = new MpvEnginePrefsPanel( p_intf, panel );
+            vLayout->addWidget( mpvPrefs );
+            optionWidgets["mpvEnginePanel"] = mpvPrefs;
             break;
         }
     }
@@ -1018,39 +1326,6 @@ void SPrefsPanel::updateAudioOptions( int number)
 {
     QString value = qobject_cast<QComboBox *>(optionWidgets["audioOutCoB"])
                                             ->itemData( number ).toString();
-#ifdef _WIN32
-    /* Since MMDevice is most likely to be used by default, we show MMDevice
-     * options by default */
-    const bool mmDeviceEnabled = value == "mmdevice" || value == "any";
-    optionWidgets["mmdevicePassthroughL"]->setVisible( mmDeviceEnabled );
-    optionWidgets["mmdevicePassthroughB"]->setVisible( mmDeviceEnabled );
-    optionWidgets["mmdeviceW"]->setVisible( mmDeviceEnabled );
-    optionWidgets["mmdeviceL"]->setVisible( mmDeviceEnabled );
-
-    optionWidgets["directxW"]->setVisible( ( value == "directsound" ) );
-    optionWidgets["directxL"]->setVisible( ( value == "directsound" ) );
-    optionWidgets["waveoutW"]->setVisible( ( value == "waveout" ) );
-    optionWidgets["waveoutL"]->setVisible( ( value == "waveout" ) );
-#elif defined( __OS2__ )
-    optionWidgets["kaiL"]->setVisible( ( value == "kai" ) );
-    optionWidgets["kaiW"]->setVisible( ( value == "kai" ) );
-#else
-    /* optionWidgets["ossW] can be NULL */
-    if( optionWidgets["ossW"] ) {
-        optionWidgets["ossW"]->setVisible( ( value == "oss" ) );
-        optionWidgets["ossL"]->setVisible( ( value == "oss" ) );
-        optionWidgets["ossB"]->setVisible( ( value == "oss" ) );
-    }
-    /* optionWidgets["alsaW] can be NULL */
-    if( optionWidgets["alsaW"] ) {
-        optionWidgets["alsaW"]->setVisible( ( value == "alsa" ) );
-        optionWidgets["alsaL"]->setVisible( ( value == "alsa" ) );
-    }
-#endif
-    optionWidgets["fileW"]->setVisible( ( value == "afile" ) );
-    optionWidgets["spdifChB"]->setVisible( ( value == "alsa" || value == "oss" || value == "auhal" ||
-                                           value == "directsound" || value == "waveout" ) );
-
     int volume = getDefaultAudioVolume(VLC_OBJECT(p_intf), qtu(value));
     bool save = true;
 
@@ -1119,6 +1394,12 @@ void SPrefsPanel::apply()
             CaC( "disc-caching", 1 );
             CaC( "live-caching", 1 );
         }
+        if( auto *w = qobject_cast<QSpinBox *>( optionWidgets["mpvCacheMb"] ) )
+            config_PutInt( nullptr, "mpv-cache-mb", w->value() );
+        if( auto *w = qobject_cast<QSpinBox *>( optionWidgets["mpvCacheSecs"] ) )
+            config_PutInt( nullptr, "mpv-cache-secs", w->value() );
+        if( auto *w = qobject_cast<QComboBox *>( optionWidgets["mpvYtdlFmt"] ) )
+            config_PutPsz( nullptr, "mpv-ytdl-format", w->currentText().toUtf8().constData() );
         break;
 #undef CaC
     }
@@ -1134,6 +1415,14 @@ void SPrefsPanel::apply()
         if( qobject_cast<QComboBox *>(optionWidgets["styleCB"]) )
             getSettings()->setValue( "MainWindow/QtStyle",
                 qobject_cast<QComboBox *>(optionWidgets["styleCB"])->currentText() );
+        if( auto *w = qobject_cast<QCheckBox *>( optionWidgets["mpvFollowSys"] ) )
+            config_PutInt( nullptr, "vlc-mpv-follow-system-theme", w->isChecked() ? 1 : 0 );
+        if( auto *w = qobject_cast<QCheckBox *>( optionWidgets["mpvKeepOpen"] ) )
+            config_PutInt( nullptr, "mpv-keep-open", w->isChecked() ? 1 : 0 );
+        if( auto *w = qobject_cast<QSpinBox *>( optionWidgets["mpvResumeTimeout"] ) )
+            config_PutInt( nullptr, "vlc-mpv-resume-timeout", w->value() );
+        if( auto *w = qobject_cast<QSpinBox *>( optionWidgets["mpvOsdLevel"] ) )
+            config_PutInt( nullptr, "mpv-osd-level", w->value() );
 #ifdef _WIN32
     saveLang();
 #endif
@@ -1144,6 +1433,22 @@ void SPrefsPanel::apply()
     {
         int i_fullscreenScreen =  qobject_cast<QComboBox *>(optionWidgets["fullscreenScreenB"])->currentData().toInt();
         config_PutInt( p_intf, "qt-fullscreen-screennumber", i_fullscreenScreen );
+        if( auto *w = qobject_cast<QDoubleSpinBox *>( optionWidgets["mpvPanscan"] ) )
+            config_PutFloat( nullptr, "mpv-panscan", (float)w->value() );
+        if( auto *w = qobject_cast<QComboBox *>( optionWidgets["mpvRotate"] ) )
+            config_PutInt( nullptr, "mpv-rotate", w->currentText().toInt() );
+        if( auto *w = qobject_cast<QCheckBox *>( optionWidgets["mpvFlipH"] ) )
+            config_PutInt( nullptr, "mpv-flip-h", w->isChecked() ? 1 : 0 );
+        if( auto *w = qobject_cast<QCheckBox *>( optionWidgets["mpvFlipV"] ) )
+            config_PutInt( nullptr, "mpv-flip-v", w->isChecked() ? 1 : 0 );
+        if( auto *w = qobject_cast<QDoubleSpinBox *>( optionWidgets["mpvSharpen"] ) )
+            config_PutFloat( nullptr, "mpv-sharpen", (float)w->value() );
+        if( auto *w = qobject_cast<QComboBox *>( optionWidgets["mpvCrop"] ) )
+            config_PutPsz( nullptr, "crop", w->currentText().toUtf8().constData() );
+        if( auto *w = qobject_cast<QLineEdit *>( optionWidgets["mpvShotTpl"] ) )
+            config_PutPsz( nullptr, "mpv-screenshot-template", w->text().toUtf8().constData() );
+        if( auto *w = qobject_cast<QLineEdit *>( optionWidgets["mpvCustomVf"] ) )
+            config_PutPsz( nullptr, "mpv-custom-vf", w->text().toUtf8().constData() );
         break;
     }
 
@@ -1198,6 +1503,23 @@ void SPrefsPanel::apply()
 
         config_PutInt( p_intf, "volume-save", !b_reset_volume );
 
+        if( auto *w = qobject_cast<QComboBox *>( optionWidgets["mpvAudDev"] ) ) {
+            if( w->currentData().isValid() )
+                config_PutPsz( nullptr, "mpv-audio-device", w->currentData().toString().toUtf8().constData() );
+        }
+        if( auto *w = qobject_cast<QComboBox *>( optionWidgets["mpvAudCh"] ) )
+            config_PutPsz( nullptr, "mpv-audio-channels", w->currentText().toUtf8().constData() );
+        if( auto *w = qobject_cast<QSpinBox *>( optionWidgets["mpvVolMax"] ) )
+            config_PutInt( nullptr, "qt-max-volume", w->value() );
+        if( auto *w = qobject_cast<QCheckBox *>( optionWidgets["mpvPitchCorr"] ) )
+            config_PutInt( nullptr, "mpv-audio-pitch-correction", w->isChecked() ? 1 : 0 );
+        if( auto *w = qobject_cast<QCheckBox *>( optionWidgets["mpvAudExcl"] ) )
+            config_PutInt( nullptr, "mpv-audio-exclusive", w->isChecked() ? 1 : 0 );
+        if( auto *w = qobject_cast<QCheckBox *>( optionWidgets["mpvLoudnorm"] ) )
+            config_PutInt( nullptr, "mpv-loudnorm", w->isChecked() ? 1 : 0 );
+        if( auto *w = qobject_cast<QLineEdit *>( optionWidgets["mpvCustomAf"] ) )
+            config_PutPsz( nullptr, "mpv-custom-af", w->text().toUtf8().constData() );
+
         break;
     }
     case SPrefsSubtitles:
@@ -1218,6 +1540,31 @@ void SPrefsPanel::apply()
             config_PutInt( p_intf, "freetype-background-opacity", 0 );
         }
 
+        if( auto *w = qobject_cast<QCheckBox *>( optionWidgets["mpvSubVis"] ) )
+            config_PutInt( nullptr, "mpv-sub-visibility", w->isChecked() ? 1 : 0 );
+        if( auto *w = qobject_cast<QDoubleSpinBox *>( optionWidgets["mpvSubScale"] ) )
+            config_PutFloat( nullptr, "mpv-sub-scale", (float)w->value() );
+        if( auto *w = qobject_cast<QSpinBox *>( optionWidgets["mpvSubPos"] ) )
+            config_PutInt( nullptr, "mpv-sub-pos", w->value() );
+        if( auto *w = qobject_cast<QComboBox *>( optionWidgets["mpvSubAuto"] ) )
+            config_PutPsz( nullptr, "mpv-sub-auto", w->currentText().toUtf8().constData() );
+        if( auto *w = qobject_cast<QComboBox *>( optionWidgets["mpvAssOvr"] ) )
+            config_PutPsz( nullptr, "mpv-sub-ass-override", w->currentText().toUtf8().constData() );
+        if( auto *w = qobject_cast<QLineEdit *>( optionWidgets["mpvSubFont"] ) )
+            config_PutPsz( nullptr, "mpv-sub-font", w->text().toUtf8().constData() );
+        if( auto *w = qobject_cast<QCheckBox *>( optionWidgets["mpvSubBold"] ) )
+            config_PutInt( nullptr, "mpv-sub-bold", w->isChecked() ? 1 : 0 );
+        if( auto *w = qobject_cast<QDoubleSpinBox *>( optionWidgets["mpvSubBorder"] ) )
+            config_PutFloat( nullptr, "mpv-sub-border-size", (float)w->value() );
+        if( auto *w = qobject_cast<QDoubleSpinBox *>( optionWidgets["mpvSubShadow"] ) )
+            config_PutFloat( nullptr, "mpv-sub-shadow-offset", (float)w->value() );
+        break;
+    }
+    case SPrefsMpvEngine:
+    {
+        if( auto *p = qobject_cast<MpvEnginePrefsPanel *>( optionWidgets["mpvEnginePanel"] ) )
+            p->apply();
+        break;
     }
     }
 }

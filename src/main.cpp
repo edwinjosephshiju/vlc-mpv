@@ -55,9 +55,8 @@ int main(int argc, char *argv[])
 
     vlc_mpv::core_init(&app);
 
-    /* Single source of truth: VLC's built-in "qt-dark-palette" checkbox (unchecked = Light, checked = Dark) */
-    bool darkOn = config_GetInt(nullptr, "qt-dark-palette") != 0;
-    vlc_mpv::apply_theme(darkOn ? "dark" : "light");
+    /* Single source of truth: VLC's built-in "qt-dark-palette" checkbox (or optional follow Windows theme) */
+    vlc_mpv::apply_theme_from_config();
 
     /* Create core VLC-compatible object hierarchy */
     auto *libvlc = (libvlc_int_t *)vlc_object_create(nullptr, sizeof(libvlc_int_t));

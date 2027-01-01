@@ -49,6 +49,8 @@
 
 #include <vlc_modules.h>
 
+extern "C" void vlc_mpv_on_prefs_saved(void);
+
 PrefsDialog::PrefsDialog( QWidget *parent, intf_thread_t *_p_intf )
             : QVLCDialog( parent, _p_intf )
 {
@@ -239,6 +241,15 @@ void PrefsDialog::changeSimplePanel( int number )
     simple_panels_stack->setCurrentWidget( simple_panels[number] );
 }
 
+void PrefsDialog::openSimpleCategory( int cat )
+{
+    if( cat < 0 || cat >= SPrefsMax ) return;
+    setSimple();
+    if( simple_tree )
+        simple_tree->setCurrentCategory( cat );
+    changeSimplePanel( cat );
+}
+
 /* Changing from one Advanced Panel to another */
 void PrefsDialog::changeAdvPanel( QTreeWidgetItem *item )
 {
@@ -294,9 +305,9 @@ void PrefsDialog::save()
     if( simple->isChecked() && simple_tree->isVisible() )
     {
         msg_Dbg( p_intf, "Saving the simple preferences" );
-        for( int i = 0 ; i< SPrefsMax; i++ ){
-            if( simple_panels_stack->widget(i) )
-                qobject_cast<SPrefsPanel *>(simple_panels_stack->widget(i))->apply();
+        for( int i = 0 ; i < SPrefsMax; i++ ){
+            if( simple_panels[i] )
+                simple_panels[i]->apply();
         }
     }
     else if( all->isChecked() && advanced_tree->isVisible() )
@@ -311,6 +322,8 @@ void PrefsDialog::save()
         ErrorsDialog::getInstance (p_intf)->addError( qtr( "Cannot save Configuration" ),
             qtr("Preferences file could not be saved") );
     }
+
+    vlc_mpv_on_prefs_saved();
 
     if( p_intf->p_sys->p_mi )
         p_intf->p_sys->p_mi->reloadPrefs();

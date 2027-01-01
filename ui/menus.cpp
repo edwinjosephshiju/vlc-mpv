@@ -55,6 +55,10 @@
 #include <QActionGroup>
 #include <QSignalMapper>
 
+extern "C" void vlc_mpv_populate_video_menu( QMenu *menu );
+extern "C" void vlc_mpv_populate_audio_menu( QMenu *menu );
+extern "C" void vlc_mpv_populate_tools_menu( QMenu *menu );
+
 #ifndef QT_NO_STATUSBAR
 # include <QStatusBar>
 #endif
@@ -363,12 +367,8 @@ QMenu *VLCMenuBar::FileMenu( intf_thread_t *p_intf, QWidget *parent, MainInterfa
         ":/type/file-asym.svg", SLOT( openFileDialog() ), "Ctrl+Shift+O" );
     addDPStaticEntry( menu, qtr( I_OP_OPDIR ),
         ":/type/folder-grey.svg", SLOT( PLOpenDir() ), "Ctrl+F" );
-    addDPStaticEntry( menu, qtr( "Open &Disc..." ),
-        ":/type/disc.svg", SLOT( openDiscDialog() ), "Ctrl+D" );
     addDPStaticEntry( menu, qtr( "Open &Network Stream..." ),
         ":/type/network.svg", SLOT( openNetDialog() ), "Ctrl+N" );
-    addDPStaticEntry( menu, qtr( "Open &Capture Device..." ),
-        ":/type/capture-card.svg", SLOT( openCaptureDialog() ), "Ctrl+C" );
 
     addDPStaticEntry( menu, qtr( "Open &Location from clipboard" ),
                       NULL, SLOT( openUrlDialog() ), "Ctrl+V" );
@@ -431,9 +431,6 @@ QMenu *VLCMenuBar::ToolsMenu( intf_thread_t *p_intf, QMenu *menu )
         "Ctrl+Shift+W" );
 #endif
 
-    addDPStaticEntry( menu, qtr( "Program Guide" ), "", SLOT( epgDialog() ),
-        "" );
-
     addDPStaticEntry( menu, qtr( I_MENU_MSG ),
         ":/menu/messages.svg", SLOT( messagesDialog() ), "Ctrl+M" );
 
@@ -444,6 +441,8 @@ QMenu *VLCMenuBar::ToolsMenu( intf_thread_t *p_intf, QMenu *menu )
     if( !p_intf->p_sys->b_isDialogProvider )
         addDPStaticEntry( menu, qtr( "Customi&ze Interface..." ),
             ":/menu/preferences.svg", SLOT( toolbarDialog() ) );
+
+    vlc_mpv_populate_tools_menu( menu );
 
     addDPStaticEntry( menu, qtr( "&Preferences" ),
         ":/menu/preferences.svg", SLOT( prefsDialog() ), "Ctrl+P", QAction::PreferencesRole );
@@ -631,6 +630,7 @@ QMenu *VLCMenuBar::AudioMenu( intf_thread_t *p_intf, QMenu * current )
         current->addSeparator();
 
         addActionWithSubmenu( current, "visual", qtr( "&Visualizations" ) );
+        vlc_mpv_populate_audio_menu( current );
         VolumeEntries( p_intf, current );
     }
 
@@ -702,6 +702,7 @@ QMenu *VLCMenuBar::VideoMenu( intf_thread_t *p_intf, QMenu *current )
         current->addSeparator();
         /* Other actions */
         addAction( current, "video-snapshot", qtr( "Take &Snapshot" ) );
+        vlc_mpv_populate_video_menu( current );
     }
 
     p_input = THEMIM->getInput();

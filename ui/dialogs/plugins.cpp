@@ -27,6 +27,7 @@
 #endif
 
 #include "plugins.hpp"
+#include "../../src/mpv_features_dialog.hpp"
 
 #include "util/searchlineedit.hpp"
 #include "extensions_manager.hpp"
@@ -85,8 +86,10 @@ PluginDialog::PluginDialog( intf_thread_t *_p_intf ) : QVLCFrame( _p_intf )
                   qtr( "Addons Manager" ) );
     tabs->addTab( extensionTab = new ExtensionTab( p_intf ),
                   qtr( "Active Extensions" ) );
-    tabs->addTab( pluginTab = new PluginTab( p_intf ),
-                  qtr( "Plugins" ) );
+    pluginTab = NULL;
+    tabs->addTab( new MpvShadersTab( p_intf, this ),
+                  qtr( "GLSL Shaders" ) );
+    tabs->setCurrentIndex( 2 );
     layout->addWidget( tabs );
 
     QDialogButtonBox *box = new QDialogButtonBox;
@@ -94,7 +97,7 @@ PluginDialog::PluginDialog( intf_thread_t *_p_intf ) : QVLCFrame( _p_intf )
     box->addButton( okButton, QDialogButtonBox::RejectRole );
     layout->addWidget( box );
     BUTTONACT( okButton, close );
-    restoreWidgetPosition( "PluginsDialog", QSize( 435, 280 ) );
+    restoreWidgetPosition( "PluginsDialog", QSize( 640, 440 ) );
 }
 
 PluginDialog::~PluginDialog()

@@ -2,41 +2,31 @@
 #define VLC_MPV_FEATURES_DIALOG_HPP_
 
 #include <QDialog>
+#include <QWidget>
 #include <QTimer>
 
 struct intf_thread_t;
 class QComboBox;
 class QCheckBox;
-class QSpinBox;
 class QDoubleSpinBox;
-class QLineEdit;
-class QSlider;
 class QLabel;
 class QPlainTextEdit;
+class QLineEdit;
 
-class MpvSettingsDialog : public QDialog
+class MpvEnginePrefsPanel : public QWidget
 {
     Q_OBJECT
 public:
-    explicit MpvSettingsDialog(intf_thread_t *p_intf, QWidget *parent = nullptr);
+    explicit MpvEnginePrefsPanel(intf_thread_t *p_intf, QWidget *parent = nullptr);
+    void apply();
 
 private slots:
-    void applySettings();
-    void saveAndClose();
     void resetDefaults();
-    void browseScreenshotDir();
     void openMpvConf();
     void reloadMpvConf();
 
 private:
     void loadFromConfig();
-    QWidget *buildGpuVsrTab();
-    QWidget *buildVideoTab();
-    QWidget *buildAudioTab();
-    QWidget *buildSubtitlesTab();
-    QWidget *buildPlaybackTab();
-    QWidget *buildInterfaceTab();
-    QWidget *buildShortcutsTab();
 
     intf_thread_t *m_intf = nullptr;
 
@@ -46,6 +36,8 @@ private:
     QDoubleSpinBox *m_vsrScale = nullptr;
     QComboBox *m_vsrMode = nullptr;
     QCheckBox *m_trueHdr = nullptr;
+
+    /* Renderer & Scaling */
     QComboBox *m_vo = nullptr;
     QComboBox *m_gpuApi = nullptr;
     QComboBox *m_hwdec = nullptr;
@@ -63,62 +55,6 @@ private:
     QCheckBox *m_hdrPeak = nullptr;
     QCheckBox *m_colorspaceHint = nullptr;
     QCheckBox *m_iccAuto = nullptr;
-
-    /* Video & Color */
-    QSlider *m_brightness = nullptr;
-    QSlider *m_contrast = nullptr;
-    QSlider *m_saturation = nullptr;
-    QSlider *m_hue = nullptr;
-    QSlider *m_gamma = nullptr;
-    QDoubleSpinBox *m_sharpen = nullptr;
-    QDoubleSpinBox *m_panscan = nullptr;
-    QComboBox *m_rotate = nullptr;
-    QCheckBox *m_flipH = nullptr;
-    QCheckBox *m_flipV = nullptr;
-    QComboBox *m_aspect = nullptr;
-    QComboBox *m_crop = nullptr;
-    QComboBox *m_deint = nullptr;
-    QComboBox *m_shotFmt = nullptr;
-    QLineEdit *m_shotDir = nullptr;
-    QLineEdit *m_shotTpl = nullptr;
-    QLineEdit *m_customVf = nullptr;
-
-    /* Audio */
-    QComboBox *m_audioDev = nullptr;
-    QComboBox *m_audioCh = nullptr;
-    QSpinBox *m_volMax = nullptr;
-    QCheckBox *m_volSave = nullptr;
-    QCheckBox *m_pitchCorr = nullptr;
-    QCheckBox *m_audioExcl = nullptr;
-    QCheckBox *m_loudnorm = nullptr;
-    QLineEdit *m_customAf = nullptr;
-
-    /* Subtitles */
-    QCheckBox *m_subVis = nullptr;
-    QDoubleSpinBox *m_subScale = nullptr;
-    QSpinBox *m_subPos = nullptr;
-    QComboBox *m_subAuto = nullptr;
-    QComboBox *m_subAssOverride = nullptr;
-    QLineEdit *m_subFont = nullptr;
-    QCheckBox *m_subBold = nullptr;
-    QDoubleSpinBox *m_subBorder = nullptr;
-    QDoubleSpinBox *m_subShadow = nullptr;
-
-    /* Playback & Network */
-    QComboBox *m_continueMode = nullptr;
-    QSpinBox *m_resumeTimeout = nullptr;
-    QCheckBox *m_keepOpen = nullptr;
-    QSpinBox *m_osdLevel = nullptr;
-    QSpinBox *m_cacheMb = nullptr;
-    QSpinBox *m_cacheSecs = nullptr;
-    QComboBox *m_ytdlFmt = nullptr;
-
-    /* Interface & Theme */
-    QComboBox *m_theme = nullptr;
-    QComboBox *m_accent = nullptr;
-    QCheckBox *m_fsCtrl = nullptr;
-    QCheckBox *m_pauseMin = nullptr;
-    QCheckBox *m_autoresize = nullptr;
 };
 
 class MpvStatsDialog : public QDialog
@@ -149,6 +85,31 @@ private:
     intf_thread_t *m_intf = nullptr;
     QPlainTextEdit *m_log = nullptr;
     QLineEdit *m_input = nullptr;
+};
+
+class MpvShadersTab : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit MpvShadersTab(intf_thread_t *p_intf, QWidget *parent = nullptr);
+
+private slots:
+    void refreshList();
+    void addShaderFile();
+    void openShadersFolder();
+    void clearActiveShaders();
+    void applyShaders();
+    void filterShaders(const QString &text);
+    void openCatalogLink(class QTreeWidgetItem *item, int col);
+
+private:
+    void updateStatus();
+
+    intf_thread_t *m_intf = nullptr;
+    QLabel *m_status = nullptr;
+    class QTreeWidget *m_installed = nullptr;
+    class QTreeWidget *m_catalog = nullptr;
+    QLineEdit *m_search = nullptr;
 };
 
 #endif

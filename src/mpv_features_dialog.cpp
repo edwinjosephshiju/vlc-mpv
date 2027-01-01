@@ -8,23 +8,23 @@
 #include <QHBoxLayout>
 #include <QFormLayout>
 #include <QGridLayout>
-#include <QTabWidget>
 #include <QGroupBox>
 #include <QComboBox>
 #include <QCheckBox>
-#include <QSpinBox>
 #include <QDoubleSpinBox>
 #include <QLineEdit>
-#include <QSlider>
 #include <QLabel>
 #include <QPushButton>
-#include <QTableWidget>
-#include <QHeaderView>
-#include <QFileDialog>
 #include <QDesktopServices>
 #include <QUrl>
 #include <QFile>
 #include <QFileInfo>
+#include <QFileDialog>
+#include <QDir>
+#include <QCoreApplication>
+#include <QTreeWidget>
+#include <QHeaderView>
+#include <QSet>
 #include <QPlainTextEdit>
 #include <QFont>
 
@@ -44,53 +44,16 @@ static void setCombo(QComboBox *cb, const QString &val)
     else if (cb->isEditable()) cb->setEditText(val);
 }
 
-MpvSettingsDialog::MpvSettingsDialog(intf_thread_t *p_intf, QWidget *parent)
-    : QDialog(parent), m_intf(p_intf)
+MpvEnginePrefsPanel::MpvEnginePrefsPanel(intf_thread_t *p_intf, QWidget *parent)
+    : QWidget(parent), m_intf(p_intf)
 {
-    setWindowTitle("mpv Engine Settings & NVIDIA RTX Controls");
-    resize(720, 560);
-
-    auto *root = new QVBoxLayout(this);
-    auto *tabs = new QTabWidget(this);
-    tabs->addTab(buildGpuVsrTab(), "NVIDIA RTX / GPU");
-    tabs->addTab(buildVideoTab(), "Video & Color");
-    tabs->addTab(buildAudioTab(), "Audio");
-    tabs->addTab(buildSubtitlesTab(), "Subtitles");
-    tabs->addTab(buildPlaybackTab(), "Playback & Network");
-    tabs->addTab(buildInterfaceTab(), "Interface & Theme");
-    tabs->addTab(buildShortcutsTab(), "Keyboard Shortcuts");
-    root->addWidget(tabs, 1);
-
-    auto *btns = new QHBoxLayout();
-    auto *btnReset = new QPushButton("Reset Defaults", this);
-    auto *btnApply = new QPushButton("Apply", this);
-    auto *btnSave = new QPushButton("Save & Close", this);
-    auto *btnCancel = new QPushButton("Cancel", this);
-    btnSave->setDefault(true);
-    btns->addWidget(btnReset);
-    btns->addStretch(1);
-    btns->addWidget(btnApply);
-    btns->addWidget(btnSave);
-    btns->addWidget(btnCancel);
-    root->addLayout(btns);
-
-    connect(btnReset, &QPushButton::clicked, this, &MpvSettingsDialog::resetDefaults);
-    connect(btnApply, &QPushButton::clicked, this, &MpvSettingsDialog::applySettings);
-    connect(btnSave, &QPushButton::clicked, this, &MpvSettingsDialog::saveAndClose);
-    connect(btnCancel, &QPushButton::clicked, this, &QDialog::reject);
-
-    loadFromConfig();
-}
-
-QWidget *MpvSettingsDialog::buildGpuVsrTab()
-{
-    auto *page = new QWidget(this);
-    auto *lay = new QVBoxLayout(page);
+    auto *lay = new QVBoxLayout(this);
+    lay->setContentsMargins(0, 0, 0, 0);
 
     MpvEngine *e = vlc_mpv::engine();
     GpuInfo gpu = e ? e->gpuInfo() : vlc_mpv::detect_gpu_info();
 
-    auto *vsrBox = new QGroupBox("NVIDIA RTX Video Super Resolution & Video HDR", page);
+    auto *vsrBox = new QGroupBox("NVIDIA RTX Video Super Resolution && Video HDR", this);
     auto *vsrForm = new QFormLayout(vsrBox);
     auto *gpuLbl = new QLabel(QString("<b>%1</b> (%2 MB VRAM) &mdash; %3")
         .arg(gpu.name.isEmpty() ? "Unknown GPU" : gpu.name)
@@ -124,7 +87,7 @@ QWidget *MpvSettingsDialog::buildGpuVsrTab()
     vsrForm->addRow(m_trueHdr);
     lay->addWidget(vsrBox);
 
-    auto *gpuBox = new QGroupBox("mpv Renderer & Hardware Decoding", page);
+    auto *gpuBox = new QGroupBox("mpv Renderer && Hardware Decoding", this);
     auto *grid = new QGridLayout(gpuBox);
     m_vo = new QComboBox(gpuBox);
     m_vo->addItems({"gpu-next", "gpu", "d3d11", "direct3d"});
@@ -165,7 +128,7 @@ QWidget *MpvSettingsDialog::buildGpuVsrTab()
     grid->addWidget(new QLabel("Framedrop:"), r, 0); grid->addWidget(m_framedrop, r, 1);
     grid->addWidget(new QLabel("Dither Depth:"), r, 2); grid->addWidget(m_ditherDepth, r++, 3);
 
-    m_deband = new QCheckBox("Debanding", gpuBox);
+    m_deband = new QCheckBox("Debanding Filter", gpuBox);
     m_interp = new QCheckBox("Motion Interpolation", gpuBox);
     m_hdrPeak = new QCheckBox("HDR Compute Peak", gpuBox);
     m_colorspaceHint = new QCheckBox("HDR Colorspace Hint", gpuBox);
@@ -177,303 +140,29 @@ QWidget *MpvSettingsDialog::buildGpuVsrTab()
     grid->addWidget(m_iccAuto, r++, 0, 1, 4);
 
     auto *note = new QLabel("* vo / GPU API changes take full effect on next restart.", gpuBox);
-    note->setStyleSheet("color:#888888; font-size:11px;");
+    note->setEnabled(false);
     grid->addWidget(note, r, 0, 1, 4);
     lay->addWidget(gpuBox);
-    lay->addStretch(1);
-    return page;
-}
 
-QWidget *MpvSettingsDialog::buildVideoTab()
-{
-    auto *page = new QWidget(this);
-    auto *lay = new QVBoxLayout(page);
-
-    auto *colorBox = new QGroupBox("Live Color Adjustments (mpv)", page);
-    auto *cf = new QFormLayout(colorBox);
-    auto makeSlider = [colorBox](const char *prop) {
-        auto *s = new QSlider(Qt::Horizontal, colorBox);
-        s->setRange(-100, 100);
-        s->setValue(0);
-        QObject::connect(s, &QSlider::valueChanged, [prop](int v) {
-            if (auto *e = vlc_mpv::engine()) e->setPropertyDouble(prop, (double)v);
-        });
-        return s;
-    };
-    m_brightness = makeSlider("brightness");
-    m_contrast = makeSlider("contrast");
-    m_saturation = makeSlider("saturation");
-    m_hue = makeSlider("hue");
-    m_gamma = makeSlider("gamma");
-    cf->addRow("Brightness:", m_brightness);
-    cf->addRow("Contrast:", m_contrast);
-    cf->addRow("Saturation:", m_saturation);
-    cf->addRow("Hue:", m_hue);
-    cf->addRow("Gamma:", m_gamma);
-
-    auto *resetColorBtn = new QPushButton("Reset Color Sliders", colorBox);
-    connect(resetColorBtn, &QPushButton::clicked, [this]() {
-        m_brightness->setValue(0); m_contrast->setValue(0); m_saturation->setValue(0);
-        m_hue->setValue(0); m_gamma->setValue(0);
-    });
-    cf->addRow("", resetColorBtn);
-    lay->addWidget(colorBox);
-
-    auto *geomBox = new QGroupBox("Geometry, Filters & Screenshots", page);
-    auto *gf = new QFormLayout(geomBox);
-    m_sharpen = new QDoubleSpinBox(geomBox); m_sharpen->setRange(-2.0, 5.0); m_sharpen->setSingleStep(0.1);
-    m_panscan = new QDoubleSpinBox(geomBox); m_panscan->setRange(0.0, 1.0); m_panscan->setSingleStep(0.05);
-    m_rotate = new QComboBox(geomBox); m_rotate->addItems({"0", "90", "180", "270"});
-    m_flipH = new QCheckBox("Flip Horizontal (hflip)", geomBox);
-    m_flipV = new QCheckBox("Flip Vertical (vflip)", geomBox);
-    m_aspect = new QComboBox(geomBox); m_aspect->addItems({"", "16:9", "4:3", "1:1", "16:10", "2.35:1", "2.39:1", "21:9"});
-    m_crop = new QComboBox(geomBox); m_crop->addItems({"", "16:9", "4:3", "1:1", "16:10", "2.35:1"});
-    m_deint = new QComboBox(geomBox);
-    m_deint->addItem("Off", "no"); m_deint->addItem("Auto", "auto"); m_deint->addItem("On", "yes");
-    m_shotFmt = new QComboBox(geomBox); m_shotFmt->addItems({"png", "jpg", "webp", "jxl"});
-    m_shotDir = new QLineEdit(geomBox);
-    auto *browseShot = new QPushButton("Browse...", geomBox);
-    connect(browseShot, &QPushButton::clicked, this, &MpvSettingsDialog::browseScreenshotDir);
-    auto *shotRow = new QHBoxLayout(); shotRow->addWidget(m_shotDir, 1); shotRow->addWidget(browseShot);
-    m_shotTpl = new QLineEdit(geomBox);
-    m_customVf = new QLineEdit(geomBox);
-    m_customVf->setPlaceholderText("e.g. eq=contrast=1.1,hqdn3d");
-
-    gf->addRow("Sharpen:", m_sharpen);
-    gf->addRow("Pan-Scan:", m_panscan);
-    gf->addRow("Rotation (°):", m_rotate);
-    auto *flips = new QHBoxLayout(); flips->addWidget(m_flipH); flips->addWidget(m_flipV);
-    gf->addRow("Flip:", flips);
-    gf->addRow("Aspect Override:", m_aspect);
-    gf->addRow("Crop:", m_crop);
-    gf->addRow("Deinterlace:", m_deint);
-    gf->addRow("Screenshot Format:", m_shotFmt);
-    gf->addRow("Screenshot Folder:", shotRow);
-    gf->addRow("Filename Template:", m_shotTpl);
-    gf->addRow("Custom vf Chain:", m_customVf);
-    lay->addWidget(geomBox);
-    lay->addStretch(1);
-    return page;
-}
-
-QWidget *MpvSettingsDialog::buildAudioTab()
-{
-    auto *page = new QWidget(this);
-    auto *lay = new QVBoxLayout(page);
-    auto *box = new QGroupBox("Audio Engine & Filters (mpv)", page);
-    auto *f = new QFormLayout(box);
-
-    m_audioDev = new QComboBox(box);
-    if (auto *e = vlc_mpv::engine()) {
-        for (const auto &d : e->listAudioDevices())
-            m_audioDev->addItem(d.second, d.first);
-    }
-    m_audioCh = new QComboBox(box);
-    m_audioCh->addItems({"auto", "auto-safe", "stereo", "mono", "5.1", "7.1"});
-    m_volMax = new QSpinBox(box); m_volMax->setRange(100, 300); m_volMax->setSuffix("%");
-    m_volSave = new QCheckBox("Remember volume across restarts", box);
-    m_pitchCorr = new QCheckBox("Pitch correction when changing playback speed", box);
-    m_audioExcl = new QCheckBox("Exclusive audio mode (WASAPI)", box);
-    m_loudnorm = new QCheckBox("Enable loudness normalization (FFmpeg loudnorm)", box);
-    m_customAf = new QLineEdit(box);
-    m_customAf->setPlaceholderText("e.g. dynaudnorm,acompressor");
-
-    f->addRow("Audio Output Device:", m_audioDev);
-    f->addRow("Channels:", m_audioCh);
-    f->addRow("Maximum Volume:", m_volMax);
-    f->addRow(m_volSave);
-    f->addRow(m_pitchCorr);
-    f->addRow(m_audioExcl);
-    f->addRow(m_loudnorm);
-    f->addRow("Custom af Chain:", m_customAf);
-    lay->addWidget(box);
-    lay->addStretch(1);
-    return page;
-}
-
-QWidget *MpvSettingsDialog::buildSubtitlesTab()
-{
-    auto *page = new QWidget(this);
-    auto *lay = new QVBoxLayout(page);
-    auto *box = new QGroupBox("Subtitle Rendering (libass / mpv)", page);
-    auto *f = new QFormLayout(box);
-
-    m_subVis = new QCheckBox("Show subtitles by default", box);
-    m_subScale = new QDoubleSpinBox(box); m_subScale->setRange(0.2, 4.0); m_subScale->setSingleStep(0.1);
-    m_subPos = new QSpinBox(box); m_subPos->setRange(0, 150);
-    m_subAuto = new QComboBox(box); m_subAuto->addItems({"fuzzy", "exact", "all", "no"});
-    m_subAssOverride = new QComboBox(box); m_subAssOverride->addItems({"no", "scale", "force", "strip"});
-    m_subFont = new QLineEdit(box);
-    m_subBold = new QCheckBox("Bold subtitle text", box);
-    m_subBorder = new QDoubleSpinBox(box); m_subBorder->setRange(0.0, 10.0); m_subBorder->setSingleStep(0.5);
-    m_subShadow = new QDoubleSpinBox(box); m_subShadow->setRange(0.0, 10.0); m_subShadow->setSingleStep(0.5);
-
-    f->addRow(m_subVis);
-    f->addRow("Subtitle Scale:", m_subScale);
-    f->addRow("Vertical Position (0-150):", m_subPos);
-    f->addRow("Auto-Load Mode:", m_subAuto);
-    f->addRow("ASS Style Override:", m_subAssOverride);
-    f->addRow("Font Family:", m_subFont);
-    f->addRow(m_subBold);
-    f->addRow("Outline Thickness:", m_subBorder);
-    f->addRow("Shadow Offset:", m_subShadow);
-    lay->addWidget(box);
-    lay->addStretch(1);
-    return page;
-}
-
-QWidget *MpvSettingsDialog::buildPlaybackTab()
-{
-    auto *page = new QWidget(this);
-    auto *lay = new QVBoxLayout(page);
-
-    auto *pbBox = new QGroupBox("Continue Watching & Playback", page);
-    auto *f = new QFormLayout(pbBox);
-    m_continueMode = new QComboBox(pbBox);
-    m_continueMode->addItem("Ask (Show VLC Resume Prompt)", 1);
-    m_continueMode->addItem("Always Continue Automatically", 2);
-    m_continueMode->addItem("Never", 0);
-    m_resumeTimeout = new QSpinBox(pbBox); m_resumeTimeout->setRange(3, 60); m_resumeTimeout->setSuffix(" s");
-    m_keepOpen = new QCheckBox("Keep player open after playback ends", pbBox);
-    m_osdLevel = new QSpinBox(pbBox); m_osdLevel->setRange(0, 3);
-    f->addRow("Continue Playback:", m_continueMode);
-    f->addRow("Resume Banner Timeout:", m_resumeTimeout);
-    f->addRow(m_keepOpen);
-    f->addRow("OSD Level (0-3):", m_osdLevel);
-    lay->addWidget(pbBox);
-
-    auto *netBox = new QGroupBox("Cache & Streaming (yt-dlp)", page);
-    auto *nf = new QFormLayout(netBox);
-    m_cacheMb = new QSpinBox(netBox); m_cacheMb->setRange(10, 4096); m_cacheMb->setSuffix(" MiB");
-    m_cacheSecs = new QSpinBox(netBox); m_cacheSecs->setRange(0, 3600); m_cacheSecs->setSuffix(" s");
-    m_ytdlFmt = new QComboBox(netBox);
-    m_ytdlFmt->setEditable(true);
-    m_ytdlFmt->addItems({
-        "bestvideo[height<=?1080]+bestaudio/best",
-        "bestvideo[height<=?2160]+bestaudio/best",
-        "bestvideo[height<=?1440]+bestaudio/best",
-        "bestvideo[height<=?720]+bestaudio/best",
-        "bestvideo[height<=?480]+bestaudio/best",
-        "bestaudio/best",
-        "best"
-    });
-    nf->addRow("Demuxer Max Cache:", m_cacheMb);
-    nf->addRow("Read-Ahead Seconds:", m_cacheSecs);
-    nf->addRow("yt-dlp Format:", m_ytdlFmt);
-    lay->addWidget(netBox);
-
-    auto *confBox = new QGroupBox("Custom mpv.conf", page);
+    auto *confBox = new QGroupBox("Custom mpv.conf && Engine Defaults", this);
     auto *cf = new QHBoxLayout(confBox);
-    auto *btnEdit = new QPushButton("Edit mpv.conf", confBox);
+    auto *btnEdit = new QPushButton("Edit mpv.conf...", confBox);
     auto *btnReload = new QPushButton("Reload mpv.conf", confBox);
-    connect(btnEdit, &QPushButton::clicked, this, &MpvSettingsDialog::openMpvConf);
-    connect(btnReload, &QPushButton::clicked, this, &MpvSettingsDialog::reloadMpvConf);
+    auto *btnReset = new QPushButton("Reset Engine Defaults", confBox);
+    connect(btnEdit, &QPushButton::clicked, this, &MpvEnginePrefsPanel::openMpvConf);
+    connect(btnReload, &QPushButton::clicked, this, &MpvEnginePrefsPanel::reloadMpvConf);
+    connect(btnReset, &QPushButton::clicked, this, &MpvEnginePrefsPanel::resetDefaults);
     cf->addWidget(btnEdit);
     cf->addWidget(btnReload);
     cf->addStretch(1);
+    cf->addWidget(btnReset);
     lay->addWidget(confBox);
+
     lay->addStretch(1);
-    return page;
+    loadFromConfig();
 }
 
-QWidget *MpvSettingsDialog::buildInterfaceTab()
-{
-    auto *page = new QWidget(this);
-    auto *lay = new QVBoxLayout(page);
-    auto *box = new QGroupBox("Appearance, Dark Interface & Window", page);
-    auto *f = new QFormLayout(box);
-
-    m_theme = new QComboBox(box);
-    m_theme->addItem("Follow Windows System Theme", "system");
-    m_theme->addItem("Dark Mode (Original VLC 3.x Dark Palette)", "dark");
-    m_theme->addItem("Light Mode (Classic VLC)", "light");
-
-    m_accent = new QComboBox(box);
-    m_accent->addItem("VLC Orange (#FF8800)", "#ff8800");
-    m_accent->addItem("NVIDIA Green (#76B900)", "#76b900");
-    m_accent->addItem("Sky Blue (#2A82DA)", "#2a82da");
-    m_accent->addItem("Teal (#00A3A3)", "#00a3a3");
-    m_accent->addItem("Purple (#8A5CF6)", "#8a5cf6");
-
-    m_fsCtrl = new QCheckBox("Show floating controller in fullscreen mode", box);
-    m_pauseMin = new QCheckBox("Pause playback when minimized", box);
-    m_autoresize = new QCheckBox("Resize window to native video dimensions", box);
-
-    f->addRow("Interface Theme:", m_theme);
-    f->addRow("Accent Color:", m_accent);
-    f->addRow(m_fsCtrl);
-    f->addRow(m_pauseMin);
-    f->addRow(m_autoresize);
-    lay->addWidget(box);
-    lay->addStretch(1);
-    return page;
-}
-
-QWidget *MpvSettingsDialog::buildShortcutsTab()
-{
-    auto *page = new QWidget(this);
-    auto *lay = new QVBoxLayout(page);
-    auto *tbl = new QTableWidget(page);
-    tbl->setColumnCount(2);
-    tbl->setHorizontalHeaderLabels({"Shortcut", "Action"});
-    tbl->horizontalHeader()->setStretchLastSection(true);
-    tbl->verticalHeader()->setVisible(false);
-    tbl->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    tbl->setAlternatingRowColors(true);
-
-    static const char *rows[][2] = {
-        {"F / Double-Click", "Toggle Video Fullscreen (VLC floating controller)"},
-        {"Esc", "Exit Fullscreen"},
-        {"F11", "Toggle Interface Fullscreen"},
-        {"Space", "Play / Pause"},
-        {"Ctrl+Up / Up", "Volume +5% (with mpv OSD bar)"},
-        {"Ctrl+Down / Down", "Volume -5% (with mpv OSD bar)"},
-        {"Mouse Wheel", "Volume ±5% (Shift: Seek ±5s, Ctrl: Sub scale)"},
-        {"M", "Mute / Unmute"},
-        {"Left / Right", "Seek -5s / +5s (with mpv OSD bar)"},
-        {"Shift + Left / Right", "Extra-short jump -3s / +3s"},
-        {"Alt + Left / Right", "Short jump -10s / +10s"},
-        {"Ctrl + Left / Right", "Medium jump -60s / +60s"},
-        {"Ctrl+Alt + Left / Right", "Long jump -300s / +300s"},
-        {"+ / - / =", "Speed Faster / Slower / Normal (1.0x)"},
-        {"] / [", "Fine Speed +0.1x / -0.1x"},
-        {"N / P", "Next / Previous Playlist Item"},
-        {"Shift+N / Shift+P", "Next / Previous Chapter"},
-        {"S / Shift+S", "Stop / Take Snapshot"},
-        {"E", "Frame Step Forward"},
-        {"T", "Show Time / Position OSD"},
-        {"L / R", "Cycle Loop Mode / Toggle Random"},
-        {"B / Shift+A", "Cycle Audio Track / Cycle Audio Device"},
-        {"V / Shift+V / Alt+V", "Cycle Sub / Toggle Sub / Reverse Sub"},
-        {"J / K", "Audio Delay -50ms / +50ms"},
-        {"G / H", "Subtitle Delay -50ms / +50ms"},
-        {"Ctrl+0", "Reset Subtitle Scale to 100%"},
-        {"A / C / O", "Cycle Aspect Ratio / Crop / Toggle Autoscale"},
-        {"D / Shift+D", "Cycle Deinterlace / Mode"},
-        {"Z / Shift+Z", "Cycle Zoom / Reset Zoom"},
-        {"Alt+1 / 2 / 3 / 4", "Zoom 1:4 / 1:2 / 1:1 / 2:1"},
-        {"Alt+R/C/D/F (+Shift)", "Crop / Uncrop Top/Bottom/Left/Right"},
-        {"Ctrl+L / Ctrl+H / Ctrl+W", "Playlist / Minimal View / Clear Playlist"},
-        {"Ctrl+E / Ctrl+P", "Effects & Filters / VLC Preferences"},
-        {"Ctrl+O / Ctrl+N / Ctrl+T", "Open File / Open URL / Jump to Time"},
-        {"Ctrl+I / Ctrl+J / Ctrl+M", "Media Info / Codec Info / Messages"},
-        {"Ctrl+Alt+V", "Toggle NVIDIA RTX Video Super Resolution"},
-        {"Ctrl+D", "Toggle VLC Dark Mode"},
-        {"I / Shift+I / Ctrl+Shift+I", "Toggle FSC (FS) / mpv OSD Stats / Stats Window"},
-        {"` or ~", "Open mpv Command Console"},
-        {"Ctrl+Alt+P / Ctrl+Q", "mpv Engine Settings / Quit"},
-    };
-    tbl->setRowCount((int)ARRAY_SIZE(rows));
-    for (int i = 0; i < (int)ARRAY_SIZE(rows); i++) {
-        tbl->setItem(i, 0, new QTableWidgetItem(rows[i][0]));
-        tbl->setItem(i, 1, new QTableWidgetItem(rows[i][1]));
-    }
-    tbl->resizeColumnToContents(0);
-    lay->addWidget(tbl);
-    return page;
-}
-
-void MpvSettingsDialog::loadFromConfig()
+void MpvEnginePrefsPanel::loadFromConfig()
 {
     m_vsrAuto->setChecked(config_GetInt(nullptr, "mpv-nvidia-vsr-auto") != 0);
     m_vsrUpscaleOnly->setChecked(config_GetInt(nullptr, "mpv-nvidia-vsr-upscale-only") != 0);
@@ -498,63 +187,9 @@ void MpvSettingsDialog::loadFromConfig()
     m_hdrPeak->setChecked(config_GetInt(nullptr, "mpv-hdr-compute-peak") != 0);
     m_colorspaceHint->setChecked(config_GetInt(nullptr, "mpv-target-colorspace-hint") != 0);
     m_iccAuto->setChecked(config_GetInt(nullptr, "mpv-icc-profile-auto") != 0);
-
-    if (auto *e = vlc_mpv::engine()) {
-        m_brightness->setValue((int)e->getPropertyDouble("brightness"));
-        m_contrast->setValue((int)e->getPropertyDouble("contrast"));
-        m_saturation->setValue((int)e->getPropertyDouble("saturation"));
-        m_hue->setValue((int)e->getPropertyDouble("hue"));
-        m_gamma->setValue((int)e->getPropertyDouble("gamma"));
-    }
-    m_sharpen->setValue(config_GetFloat(nullptr, "mpv-sharpen"));
-    m_panscan->setValue(config_GetFloat(nullptr, "mpv-panscan"));
-    setCombo(m_rotate, QString::number((int)config_GetInt(nullptr, "mpv-rotate")));
-    m_flipH->setChecked(config_GetInt(nullptr, "mpv-flip-h") != 0);
-    m_flipV->setChecked(config_GetInt(nullptr, "mpv-flip-v") != 0);
-    setCombo(m_aspect, getCfgPsz("aspect-ratio"));
-    setCombo(m_crop, getCfgPsz("crop"));
-    setCombo(m_deint, getCfgPsz("deinterlace-mode", "auto"));
-    setCombo(m_shotFmt, getCfgPsz("mpv-screenshot-format", "png"));
-    m_shotDir->setText(getCfgPsz("mpv-screenshot-dir"));
-    m_shotTpl->setText(getCfgPsz("mpv-screenshot-template", "vlc-mpv-%F-%P"));
-    m_customVf->setText(getCfgPsz("mpv-custom-vf"));
-
-    setCombo(m_audioCh, getCfgPsz("mpv-audio-channels", "auto"));
-    m_volMax->setValue((int)config_GetInt(nullptr, "qt-max-volume"));
-    m_volSave->setChecked(config_GetInt(nullptr, "volume-save") != 0);
-    m_pitchCorr->setChecked(config_GetInt(nullptr, "mpv-audio-pitch-correction") != 0);
-    m_audioExcl->setChecked(config_GetInt(nullptr, "mpv-audio-exclusive") != 0);
-    m_loudnorm->setChecked(config_GetInt(nullptr, "mpv-loudnorm") != 0);
-    m_customAf->setText(getCfgPsz("mpv-custom-af"));
-
-    m_subVis->setChecked(config_GetInt(nullptr, "mpv-sub-visibility") != 0);
-    m_subScale->setValue(config_GetFloat(nullptr, "mpv-sub-scale"));
-    m_subPos->setValue((int)config_GetInt(nullptr, "mpv-sub-pos"));
-    setCombo(m_subAuto, getCfgPsz("mpv-sub-auto", "fuzzy"));
-    setCombo(m_subAssOverride, getCfgPsz("mpv-sub-ass-override", "no"));
-    m_subFont->setText(getCfgPsz("mpv-sub-font", "Segoe UI"));
-    m_subBold->setChecked(config_GetInt(nullptr, "mpv-sub-bold") != 0);
-    m_subBorder->setValue(config_GetFloat(nullptr, "mpv-sub-border-size"));
-    m_subShadow->setValue(config_GetFloat(nullptr, "mpv-sub-shadow-offset"));
-
-    int cont = (int)config_GetInt(nullptr, "qt-continue");
-    int cidx = m_continueMode->findData(cont);
-    if (cidx >= 0) m_continueMode->setCurrentIndex(cidx);
-    m_resumeTimeout->setValue((int)config_GetInt(nullptr, "vlc-mpv-resume-timeout"));
-    m_keepOpen->setChecked(config_GetInt(nullptr, "mpv-keep-open") != 0);
-    m_osdLevel->setValue((int)config_GetInt(nullptr, "mpv-osd-level"));
-    m_cacheMb->setValue((int)config_GetInt(nullptr, "mpv-cache-mb"));
-    m_cacheSecs->setValue((int)config_GetInt(nullptr, "mpv-cache-secs"));
-    m_ytdlFmt->setEditText(getCfgPsz("mpv-ytdl-format", "bestvideo[height<=?1080]+bestaudio/best"));
-
-    setCombo(m_theme, getCfgPsz("vlc-mpv-theme", "system"));
-    setCombo(m_accent, getCfgPsz("vlc-mpv-accent", "#ff8800"));
-    m_fsCtrl->setChecked(config_GetInt(nullptr, "qt-fs-controller") != 0);
-    m_pauseMin->setChecked(config_GetInt(nullptr, "qt-pause-minimized") != 0);
-    m_autoresize->setChecked(config_GetInt(nullptr, "qt-video-autoresize") != 0);
 }
 
-void MpvSettingsDialog::applySettings()
+void MpvEnginePrefsPanel::apply()
 {
     config_PutInt(nullptr, "mpv-nvidia-vsr-auto", m_vsrAuto->isChecked() ? 1 : 0);
     config_PutInt(nullptr, "mpv-nvidia-vsr-upscale-only", m_vsrUpscaleOnly->isChecked() ? 1 : 0);
@@ -579,87 +214,35 @@ void MpvSettingsDialog::applySettings()
     config_PutInt(nullptr, "mpv-hdr-compute-peak", m_hdrPeak->isChecked() ? 1 : 0);
     config_PutInt(nullptr, "mpv-target-colorspace-hint", m_colorspaceHint->isChecked() ? 1 : 0);
     config_PutInt(nullptr, "mpv-icc-profile-auto", m_iccAuto->isChecked() ? 1 : 0);
-
-    config_PutFloat(nullptr, "mpv-sharpen", (float)m_sharpen->value());
-    config_PutFloat(nullptr, "mpv-panscan", (float)m_panscan->value());
-    config_PutInt(nullptr, "mpv-rotate", m_rotate->currentText().toInt());
-    config_PutInt(nullptr, "mpv-flip-h", m_flipH->isChecked() ? 1 : 0);
-    config_PutInt(nullptr, "mpv-flip-v", m_flipV->isChecked() ? 1 : 0);
-    config_PutPsz(nullptr, "aspect-ratio", m_aspect->currentText().toUtf8().constData());
-    config_PutPsz(nullptr, "crop", m_crop->currentText().toUtf8().constData());
-    config_PutPsz(nullptr, "deinterlace-mode", m_deint->currentData().toString().toUtf8().constData());
-    config_PutPsz(nullptr, "mpv-screenshot-format", m_shotFmt->currentText().toUtf8().constData());
-    config_PutPsz(nullptr, "mpv-screenshot-dir", m_shotDir->text().toUtf8().constData());
-    config_PutPsz(nullptr, "mpv-screenshot-template", m_shotTpl->text().toUtf8().constData());
-    config_PutPsz(nullptr, "mpv-custom-vf", m_customVf->text().toUtf8().constData());
-
-    config_PutPsz(nullptr, "mpv-audio-channels", m_audioCh->currentText().toUtf8().constData());
-    config_PutInt(nullptr, "qt-max-volume", m_volMax->value());
-    config_PutInt(nullptr, "volume-save", m_volSave->isChecked() ? 1 : 0);
-    config_PutInt(nullptr, "mpv-audio-pitch-correction", m_pitchCorr->isChecked() ? 1 : 0);
-    config_PutInt(nullptr, "mpv-audio-exclusive", m_audioExcl->isChecked() ? 1 : 0);
-    config_PutInt(nullptr, "mpv-loudnorm", m_loudnorm->isChecked() ? 1 : 0);
-    config_PutPsz(nullptr, "mpv-custom-af", m_customAf->text().toUtf8().constData());
-
-    config_PutInt(nullptr, "mpv-sub-visibility", m_subVis->isChecked() ? 1 : 0);
-    config_PutFloat(nullptr, "mpv-sub-scale", (float)m_subScale->value());
-    config_PutInt(nullptr, "mpv-sub-pos", m_subPos->value());
-    config_PutPsz(nullptr, "mpv-sub-auto", m_subAuto->currentText().toUtf8().constData());
-    config_PutPsz(nullptr, "mpv-sub-ass-override", m_subAssOverride->currentText().toUtf8().constData());
-    config_PutPsz(nullptr, "mpv-sub-font", m_subFont->text().toUtf8().constData());
-    config_PutInt(nullptr, "mpv-sub-bold", m_subBold->isChecked() ? 1 : 0);
-    config_PutFloat(nullptr, "mpv-sub-border-size", (float)m_subBorder->value());
-    config_PutFloat(nullptr, "mpv-sub-shadow-offset", (float)m_subShadow->value());
-
-    config_PutInt(nullptr, "qt-continue", m_continueMode->currentData().toInt());
-    config_PutInt(nullptr, "vlc-mpv-resume-timeout", m_resumeTimeout->value());
-    config_PutInt(nullptr, "mpv-keep-open", m_keepOpen->isChecked() ? 1 : 0);
-    config_PutInt(nullptr, "mpv-osd-level", m_osdLevel->value());
-    config_PutInt(nullptr, "mpv-cache-mb", m_cacheMb->value());
-    config_PutInt(nullptr, "mpv-cache-secs", m_cacheSecs->value());
-    config_PutPsz(nullptr, "mpv-ytdl-format", m_ytdlFmt->currentText().toUtf8().constData());
-
-    QString theme = m_theme->currentData().toString();
-    QString accent = m_accent->currentData().toString();
-    config_PutPsz(nullptr, "vlc-mpv-theme", theme.toUtf8().constData());
-    config_PutPsz(nullptr, "vlc-mpv-accent", accent.toUtf8().constData());
-    config_PutInt(nullptr, "qt-dark-palette", theme == "dark" ? 1 : 0);
-    config_PutInt(nullptr, "qt-fs-controller", m_fsCtrl->isChecked() ? 1 : 0);
-    config_PutInt(nullptr, "qt-pause-minimized", m_pauseMin->isChecked() ? 1 : 0);
-    config_PutInt(nullptr, "qt-video-autoresize", m_autoresize->isChecked() ? 1 : 0);
-    config_SaveConfigFile(nullptr);
-
-    if (auto *e = vlc_mpv::engine()) {
-        e->applyAllSettings();
-        e->setAspectRatio(m_aspect->currentText().toUtf8().constData());
-        e->setCrop(m_crop->currentText().toUtf8().constData());
-        e->setPropertyString("deinterlace", m_deint->currentData().toString().toUtf8().constData());
-        if (m_audioDev->currentData().isValid())
-            e->setAudioDevice(m_audioDev->currentData().toString().toUtf8().constData());
-        e->setPropertyString("hwdec", m_hwdec->currentText().toUtf8().constData());
-        e->showOsdText("mpv settings applied");
-    }
-    vlc_mpv::apply_theme(theme, accent);
 }
 
-void MpvSettingsDialog::saveAndClose() { applySettings(); accept(); }
-void MpvSettingsDialog::resetDefaults()
+void MpvEnginePrefsPanel::resetDefaults()
 {
-    m_vsrAuto->setChecked(true); m_vsrUpscaleOnly->setChecked(true); m_vsrScale->setValue(2.0);
-    setCombo(m_vsrMode, "nvidia"); m_trueHdr->setChecked(false);
-    setCombo(m_vo, "gpu-next"); setCombo(m_gpuApi, "d3d11"); setCombo(m_hwdec, "d3d11va");
-    setCombo(m_profile, "high-quality"); setCombo(m_scale, "spline36"); setCombo(m_cscale, "spline36");
-    setCombo(m_dscale, "mitchell"); setCombo(m_tscale, "oversample");
-    m_deband->setChecked(false); m_interp->setChecked(false);
-    m_brightness->setValue(0); m_contrast->setValue(0); m_saturation->setValue(0);
-    m_hue->setValue(0); m_gamma->setValue(0);
+    m_vsrAuto->setChecked(true);
+    m_vsrUpscaleOnly->setChecked(true);
+    m_vsrScale->setValue(2.0);
+    setCombo(m_vsrMode, "nvidia");
+    m_trueHdr->setChecked(false);
+    setCombo(m_vo, "gpu-next");
+    setCombo(m_gpuApi, "d3d11");
+    setCombo(m_hwdec, "d3d11va");
+    setCombo(m_profile, "high-quality");
+    setCombo(m_scale, "spline36");
+    setCombo(m_cscale, "spline36");
+    setCombo(m_dscale, "mitchell");
+    setCombo(m_tscale, "oversample");
+    setCombo(m_toneMap, "auto");
+    setCombo(m_videoSync, "audio");
+    setCombo(m_framedrop, "vo");
+    setCombo(m_ditherDepth, "auto");
+    m_deband->setChecked(false);
+    m_interp->setChecked(false);
+    m_hdrPeak->setChecked(true);
+    m_colorspaceHint->setChecked(true);
+    m_iccAuto->setChecked(false);
 }
-void MpvSettingsDialog::browseScreenshotDir()
-{
-    QString d = QFileDialog::getExistingDirectory(this, "Choose Screenshot Directory", m_shotDir->text());
-    if (!d.isEmpty()) m_shotDir->setText(d);
-}
-void MpvSettingsDialog::openMpvConf()
+
+void MpvEnginePrefsPanel::openMpvConf()
 {
     if (auto *e = vlc_mpv::engine()) {
         QString p = e->userMpvConfPath();
@@ -673,7 +256,8 @@ void MpvSettingsDialog::openMpvConf()
         QDesktopServices::openUrl(QUrl::fromLocalFile(p));
     }
 }
-void MpvSettingsDialog::reloadMpvConf()
+
+void MpvEnginePrefsPanel::reloadMpvConf()
 {
     if (auto *e = vlc_mpv::engine()) {
         e->loadUserMpvConf();
@@ -780,4 +364,238 @@ void MpvConsoleDialog::runCommand()
         QString res = e->runCommandString(cmd);
         m_log->appendPlainText(QString("> %1\n  %2").arg(cmd, res));
     }
+}
+
+/* ==================== GLSL Shaders Tab (reuses Plugins & Extensions dialog) ==================== */
+MpvShadersTab::MpvShadersTab(intf_thread_t *p_intf, QWidget *parent)
+    : QWidget(parent), m_intf(p_intf)
+{
+    auto *lay = new QVBoxLayout(this);
+
+    auto *topRow = new QHBoxLayout();
+    m_status = new QLabel("Active GLSL shaders: 0", this);
+    auto *btnAdd = new QPushButton("Add Shader (.glsl/.hook)...", this);
+    auto *btnFolder = new QPushButton("Open Shaders Folder...", this);
+    auto *btnRefresh = new QPushButton("Refresh", this);
+    auto *btnClear = new QPushButton("Clear Active", this);
+    auto *btnApply = new QPushButton("Apply", this);
+    topRow->addWidget(m_status, 1);
+    topRow->addWidget(btnAdd);
+    topRow->addWidget(btnFolder);
+    topRow->addWidget(btnRefresh);
+    topRow->addWidget(btnClear);
+    topRow->addWidget(btnApply);
+    lay->addLayout(topRow);
+
+    auto *instGroup = new QGroupBox("Installed GLSL Shaders (check to enable live in mpv)", this);
+    auto *instLay = new QVBoxLayout(instGroup);
+    m_installed = new QTreeWidget(instGroup);
+    m_installed->setHeaderLabels({"Shader File", "Location", "Full Path"});
+    m_installed->setAlternatingRowColors(true);
+    m_installed->setRootIsDecorated(false);
+    m_installed->setColumnWidth(0, 220);
+    m_installed->setColumnWidth(1, 140);
+    m_installed->header()->setStretchLastSection(true);
+    instLay->addWidget(m_installed);
+    lay->addWidget(instGroup, 2);
+
+    auto *catGroup = new QGroupBox("Popular mpv GLSL Shaders (double-click to open official GitHub page)", this);
+    auto *catLay = new QVBoxLayout(catGroup);
+    m_catalog = new QTreeWidget(catGroup);
+    m_catalog->setHeaderLabels({"Shader Pack", "Category", "Description", "Source"});
+    m_catalog->setAlternatingRowColors(true);
+    m_catalog->setRootIsDecorated(false);
+    m_catalog->setColumnWidth(0, 140);
+    m_catalog->setColumnWidth(1, 120);
+    m_catalog->setColumnWidth(2, 260);
+    m_catalog->header()->setStretchLastSection(true);
+
+    struct ShaderRef { const char *name; const char *cat; const char *desc; const char *url; };
+    static const ShaderRef kCatalog[] = {
+        {"Anime4K", "Upscaling / Restore", "Real-time anime upscaling, line restore & highlight clamping", "https://github.com/bloc97/Anime4K"},
+        {"ArtCNN", "CNN Upscaling", "Convolutional neural network luma/chroma upscalers", "https://github.com/Artoriuz/ArtCNN"},
+        {"FSRCNNX", "Neural Upscaling", "High-quality 2x luma super-resolution (8-0-4-1 / 16-0-4-1)", "https://github.com/igv/FSRCNN-TensorFlow"},
+        {"KrigBilateral", "Chroma Upscaling", "Edge-directed chroma upscaling guided by luma plane", "https://gist.github.com/igv/a015fc885d5c22e6891820ad89555637"},
+        {"SSimSuperRes", "Luma Refinement", "Perceptually sharp luma upscaling correction", "https://gist.github.com/igv/2364ffa6e81540f29cb7ab4c9bc05b6b"},
+        {"SSimDownscaler", "Downscaling", "Sharp perceptual downscaler preserving fine detail", "https://gist.github.com/igv/36508af3ffc84410fe39761d6969be10"},
+        {"RAVU", "Prescalers", "Rapid and Accurate Video Upscaling shader presets", "https://github.com/bjin/mpv-prescalers"},
+        {"Adaptive Sharpen", "Sharpening", "Edge-aware sharpening filter with minimal ringing", "https://gist.github.com/igv/8a77e4eb8276753b54bb94c1c50c317e"},
+    };
+    for (const auto &s : kCatalog) {
+        auto *item = new QTreeWidgetItem(m_catalog, {s.name, s.cat, s.desc, s.url});
+        item->setData(0, Qt::UserRole, QString::fromUtf8(s.url));
+        item->setToolTip(3, "Double-click to open in browser");
+    }
+    catLay->addWidget(m_catalog);
+    lay->addWidget(catGroup, 2);
+
+    auto *searchRow = new QHBoxLayout();
+    searchRow->addWidget(new QLabel("Search:", this));
+    m_search = new QLineEdit(this);
+    m_search->setPlaceholderText("Filter installed shaders or catalog...");
+    searchRow->addWidget(m_search, 1);
+    lay->addLayout(searchRow);
+
+    connect(btnAdd, &QPushButton::clicked, this, &MpvShadersTab::addShaderFile);
+    connect(btnFolder, &QPushButton::clicked, this, &MpvShadersTab::openShadersFolder);
+    connect(btnRefresh, &QPushButton::clicked, this, &MpvShadersTab::refreshList);
+    connect(btnClear, &QPushButton::clicked, this, &MpvShadersTab::clearActiveShaders);
+    connect(btnApply, &QPushButton::clicked, this, &MpvShadersTab::applyShaders);
+    connect(m_search, &QLineEdit::textChanged, this, &MpvShadersTab::filterShaders);
+    connect(m_catalog, &QTreeWidget::itemDoubleClicked, this, &MpvShadersTab::openCatalogLink);
+    connect(m_installed, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *, int) {
+        updateStatus();
+    });
+
+    setMinimumSize(560, 380);
+    refreshList();
+}
+
+void MpvShadersTab::refreshList()
+{
+    m_installed->blockSignals(true);
+    m_installed->clear();
+
+    auto *e = vlc_mpv::engine();
+    QStringList active = e ? e->activeGlslShaders() : QStringList();
+    QSet<QString> activeNorm;
+    for (const QString &p : active)
+        activeNorm.insert(QDir::cleanPath(p).toLower());
+
+    QSet<QString> seen;
+    auto addFromDir = [&](const QString &dirPath, const QString &label) {
+        QDir d(dirPath);
+        if (!d.exists()) return;
+        QStringList files = d.entryList({"*.glsl", "*.hook"}, QDir::Files | QDir::Readable, QDir::Name);
+        for (const QString &fn : files) {
+            QString full = QDir::toNativeSeparators(d.absoluteFilePath(fn));
+            QString key = QDir::cleanPath(full).toLower();
+            if (seen.contains(key)) continue;
+            seen.insert(key);
+            auto *it = new QTreeWidgetItem(m_installed, {fn, label, full});
+            it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
+            it->setCheckState(0, activeNorm.contains(key) ? Qt::Checked : Qt::Unchecked);
+            it->setData(0, Qt::UserRole, full);
+        }
+    };
+
+    if (e) addFromDir(e->shadersDir(), "User Shaders");
+    addFromDir(QDir(QCoreApplication::applicationDirPath()).filePath("shaders"), "App Shaders");
+
+    /* Also list any custom shader paths outside the standard folders */
+    for (const QString &full : active) {
+        QString key = QDir::cleanPath(full).toLower();
+        if (seen.contains(key)) continue;
+        seen.insert(key);
+        QFileInfo fi(full);
+        auto *it = new QTreeWidgetItem(m_installed, {fi.fileName(), fi.exists() ? "Custom" : "Missing", full});
+        it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
+        it->setCheckState(0, Qt::Checked);
+        it->setData(0, Qt::UserRole, full);
+    }
+
+    m_installed->blockSignals(false);
+    updateStatus();
+    if (!m_search->text().isEmpty())
+        filterShaders(m_search->text());
+}
+
+void MpvShadersTab::addShaderFile()
+{
+    auto *e = vlc_mpv::engine();
+    QString startDir = e ? e->shadersDir() : QDir::homePath();
+    QStringList files = QFileDialog::getOpenFileNames(
+        this, "Add mpv GLSL Shaders", startDir, "GLSL Shaders (*.glsl *.hook);;All Files (*.*)");
+    if (files.isEmpty()) return;
+
+    QStringList current = e ? e->activeGlslShaders() : QStringList();
+    QSet<QString> seen;
+    for (const QString &p : current)
+        seen.insert(QDir::cleanPath(p).toLower());
+
+    for (const QString &src : files) {
+        QString dst = src;
+        if (e) {
+            QFileInfo fi(src);
+            QString target = QDir(e->shadersDir()).filePath(fi.fileName());
+            if (QDir::cleanPath(src).compare(QDir::cleanPath(target), Qt::CaseInsensitive) != 0) {
+                if (QFile::exists(target)) QFile::remove(target);
+                if (QFile::copy(src, target)) dst = target;
+            }
+        }
+        QString norm = QDir::cleanPath(dst).toLower();
+        if (!seen.contains(norm)) {
+            seen.insert(norm);
+            current << QDir::toNativeSeparators(dst);
+        }
+    }
+    if (e) {
+        e->setGlslShaders(current);
+        e->showOsdText(QString("GLSL Shaders: %1 active").arg(current.size()));
+    }
+    refreshList();
+}
+
+void MpvShadersTab::openShadersFolder()
+{
+    if (auto *e = vlc_mpv::engine())
+        QDesktopServices::openUrl(QUrl::fromLocalFile(e->shadersDir()));
+}
+
+void MpvShadersTab::clearActiveShaders()
+{
+    m_installed->blockSignals(true);
+    for (int i = 0; i < m_installed->topLevelItemCount(); i++)
+        m_installed->topLevelItem(i)->setCheckState(0, Qt::Unchecked);
+    m_installed->blockSignals(false);
+    applyShaders();
+}
+
+void MpvShadersTab::applyShaders()
+{
+    QStringList enabled;
+    for (int i = 0; i < m_installed->topLevelItemCount(); i++) {
+        auto *it = m_installed->topLevelItem(i);
+        if (it->checkState(0) == Qt::Checked)
+            enabled << it->data(0, Qt::UserRole).toString();
+    }
+    if (auto *e = vlc_mpv::engine()) {
+        e->setGlslShaders(enabled);
+        e->showOsdText(enabled.isEmpty() ? "GLSL Shaders: Cleared"
+                                         : QString("GLSL Shaders: %1 active").arg(enabled.size()));
+    }
+    updateStatus();
+}
+
+void MpvShadersTab::filterShaders(const QString &text)
+{
+    auto filterTree = [&](QTreeWidget *tw) {
+        for (int i = 0; i < tw->topLevelItemCount(); i++) {
+            auto *it = tw->topLevelItem(i);
+            bool match = text.isEmpty();
+            for (int c = 0; c < tw->columnCount() && !match; c++)
+                match = it->text(c).contains(text, Qt::CaseInsensitive);
+            it->setHidden(!match);
+        }
+    };
+    filterTree(m_installed);
+    filterTree(m_catalog);
+}
+
+void MpvShadersTab::openCatalogLink(QTreeWidgetItem *item, int)
+{
+    if (!item) return;
+    QString url = item->data(0, Qt::UserRole).toString();
+    if (!url.isEmpty())
+        QDesktopServices::openUrl(QUrl(url));
+}
+
+void MpvShadersTab::updateStatus()
+{
+    int checked = 0;
+    for (int i = 0; i < m_installed->topLevelItemCount(); i++) {
+        if (m_installed->topLevelItem(i)->checkState(0) == Qt::Checked)
+            checked++;
+    }
+    m_status->setText(QString("Active GLSL shaders: %1").arg(checked));
 }

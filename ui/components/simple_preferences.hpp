@@ -50,6 +50,7 @@ enum {
     SPrefsSubtitles,
     SPrefsInputAndCodecs,
     SPrefsHotkeys,
+    SPrefsMpvEngine,
     SPrefsMax
 };
 #define SPrefsDefaultCat SPrefsInterface
@@ -65,6 +66,7 @@ enum {
 
 class ConfigControl;
 class QString;
+class QToolButton;
 
 #ifdef _WIN32
 class QTreeWidgetItem;
@@ -76,8 +78,10 @@ class SPrefsCatList : public QWidget
 public:
     SPrefsCatList( intf_thread_t *, QWidget * );
     virtual ~SPrefsCatList() {};
+    void setCurrentCategory( int index );
 private:
     intf_thread_t *p_intf;
+    QToolButton *m_buttons[SPrefsMax] = {};
 signals:
     void currentItemChanged( int );
 public slots:

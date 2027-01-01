@@ -20,6 +20,7 @@ void install_app_features(MainInterface *mi, intf_thread_t *p_intf);
 void show_mpv_settings_dialog(MainInterface *mi, intf_thread_t *p_intf);
 void show_mpv_stats_dialog(MainInterface *mi, intf_thread_t *p_intf);
 void show_mpv_console_dialog(MainInterface *mi, intf_thread_t *p_intf);
+void apply_theme_from_config();
 
 } // namespace vlc_mpv
 

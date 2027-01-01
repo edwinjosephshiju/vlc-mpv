@@ -6,6 +6,8 @@
 #include "main_interface.hpp"
 #include "input_manager.hpp"
 #include "dialogs_provider.hpp"
+#include "dialogs/preferences.hpp"
+#include "menus.hpp"
 #include "actions_manager.hpp"
 #include "components/controller.hpp"
 
@@ -41,7 +43,8 @@
 namespace {
 
 bool g_darkActive = false;
-QPointer<MpvSettingsDialog> g_settingsDlg;
+QPointer<MainInterface> g_mainWin;
+intf_thread_t *g_intfPtr = nullptr;
 QPointer<MpvStatsDialog> g_statsDlg;
 QPointer<MpvConsoleDialog> g_consoleDlg;
 QPointer<QAction> g_vsrAction;
@@ -49,6 +52,26 @@ QPointer<QAction> g_hdrAction;
 QPointer<QAction> g_debandAction;
 QPointer<QAction> g_interpAction;
 QPointer<QAction> g_loudnormAction;
+
+static void sync_menu_checks()
+{
+    MpvEngine *eng = vlc_mpv::engine();
+    GpuInfo gpu = eng ? eng->gpuInfo() : vlc_mpv::detect_gpu_info();
+    if (g_vsrAction) {
+        g_vsrAction->setEnabled(gpu.isNvidia);
+        g_vsrAction->setChecked(config_GetInt(nullptr, "mpv-nvidia-vsr-auto") != 0 && gpu.isNvidia);
+    }
+    if (g_hdrAction) {
+        g_hdrAction->setEnabled(gpu.isNvidiaRtx);
+        g_hdrAction->setChecked(config_GetInt(nullptr, "mpv-nvidia-true-hdr") != 0 && gpu.isNvidiaRtx);
+    }
+    if (g_debandAction)
+        g_debandAction->setChecked(config_GetInt(nullptr, "mpv-deband") != 0);
+    if (g_interpAction)
+        g_interpAction->setChecked(config_GetInt(nullptr, "mpv-interpolation") != 0);
+    if (g_loudnormAction)
+        g_loudnormAction->setChecked(config_GetInt(nullptr, "mpv-loudnorm") != 0);
+}
 
 static QPalette buildVlc3DarkPalette(const QColor &accentOverride)
 {
@@ -175,6 +198,7 @@ void toggle_dark_mode(intf_thread_t *)
 {
     bool nextDark = !g_darkActive;
     QString mode = nextDark ? "dark" : "light";
+    config_PutInt(nullptr, "vlc-mpv-follow-system-theme", 0);
     config_PutPsz(nullptr, "vlc-mpv-theme", mode.toUtf8().constData());
     config_PutInt(nullptr, "qt-dark-palette", nextDark ? 1 : 0);
     config_SaveConfigFile(nullptr);
@@ -183,13 +207,22 @@ void toggle_dark_mode(intf_thread_t *)
         e->showOsdText(nextDark ? "Dark Mode: ON" : "Light Mode: ON", 1200);
 }
 
+void apply_theme_from_config()
+{
+    if (config_GetInt(nullptr, "vlc-mpv-follow-system-theme") != 0)
+        apply_theme("system");
+    else
+        apply_theme(config_GetInt(nullptr, "qt-dark-palette") != 0 ? "dark" : "light");
+}
+
 void show_mpv_settings_dialog(MainInterface *mi, intf_thread_t *p_intf)
 {
-    if (!g_settingsDlg)
-        g_settingsDlg = new MpvSettingsDialog(p_intf, mi);
-    g_settingsDlg->show();
-    g_settingsDlg->raise();
-    g_settingsDlg->activateWindow();
+    if (!p_intf) return;
+    auto *p = new PrefsDialog(mi, p_intf);
+    p->openSimpleCategory(SPrefsMpvEngine);
+    p->show();
+    p->raise();
+    p->activateWindow();
 }
 
 void show_mpv_stats_dialog(MainInterface *mi, intf_thread_t *p_intf)
@@ -211,42 +244,45 @@ void show_mpv_console_dialog(MainInterface *mi, intf_thread_t *p_intf)
 void install_app_features(MainInterface *mi, intf_thread_t *p_intf)
 {
     if (!mi) return;
+    g_mainWin = mi;
+    g_intfPtr = p_intf;
 
     /* Install global VLC 3.x keyboard & mouse event filter + fullscreen controller mouse watcher */
     auto *filter = new VlcMpvEventFilter(mi, p_intf, mi);
     qApp->installEventFilter(filter);
+}
 
-    /* Add concise "mpv Engine" menu containing ONLY mpv-native features VLC doesn't already have */
-    QMenuBar *mb = mi->menuBar();
-    if (!mb) return;
+} // namespace vlc_mpv
 
-    QAction *helpAct = nullptr;
-    for (QAction *a : mb->actions()) {
-        if (a->text().remove('&').contains("Help", Qt::CaseInsensitive)) {
-            helpAct = a;
-            break;
-        }
-    }
+static void markStaticMenuItem(QAction *act)
+{
+    if (act)
+        act->setData(static_cast<int>(VLCMenuBar::ACTION_STATIC | VLCMenuBar::ACTION_ALWAYS_ENABLED));
+}
 
-    QMenu *mpvMenu = new QMenu("&mpv Engine", mb);
-    if (helpAct) mb->insertMenu(helpAct, mpvMenu);
-    else mb->addMenu(mpvMenu);
+extern "C" void vlc_mpv_populate_video_menu(QMenu *menu)
+{
+    if (!menu) return;
+    QAction *sep = menu->addSeparator();
+    markStaticMenuItem(sep);
 
-    MpvEngine *eng = engine();
-    GpuInfo gpu = eng ? eng->gpuInfo() : detect_gpu_info();
-    QAction *gpuInfoAct = mpvMenu->addAction(
+    QMenu *rtxMenu = new QMenu("RTX / mpv Rendering", menu);
+    markStaticMenuItem(menu->addMenu(rtxMenu));
+
+    MpvEngine *eng = vlc_mpv::engine();
+    GpuInfo gpu = eng ? eng->gpuInfo() : vlc_mpv::detect_gpu_info();
+    QAction *gpuInfoAct = rtxMenu->addAction(
         QString("GPU: %1%2").arg(gpu.name.isEmpty() ? "Unknown" : gpu.name)
                             .arg(gpu.isNvidiaRtx ? " (RTX VSR Ready)" : ""));
     gpuInfoAct->setEnabled(false);
-    mpvMenu->addSeparator();
+    rtxMenu->addSeparator();
 
-    /* NVIDIA RTX VSR & Video HDR (mpv d3d11vpp native) */
-    g_vsrAction = mpvMenu->addAction("NVIDIA RTX Video Super Resolution\tCtrl+Alt+V");
+    g_vsrAction = rtxMenu->addAction("NVIDIA RTX Video Super Resolution\tCtrl+Alt+V");
     g_vsrAction->setCheckable(true);
     g_vsrAction->setEnabled(gpu.isNvidia);
     g_vsrAction->setChecked(config_GetInt(nullptr, "mpv-nvidia-vsr-auto") != 0 && gpu.isNvidia);
     QObject::connect(g_vsrAction, &QAction::triggered, [](bool checked) {
-        if (auto *e = engine()) {
+        if (auto *e = vlc_mpv::engine()) {
             double sc = config_GetFloat(nullptr, "mpv-nvidia-vsr-scale");
             char *m = config_GetPsz(nullptr, "mpv-nvidia-vsr-mode");
             bool hdr = config_GetInt(nullptr, "mpv-nvidia-true-hdr") != 0;
@@ -255,12 +291,12 @@ void install_app_features(MainInterface *mi, intf_thread_t *p_intf)
         }
     });
 
-    g_hdrAction = mpvMenu->addAction("NVIDIA RTX Video HDR");
+    g_hdrAction = rtxMenu->addAction("NVIDIA RTX Video HDR");
     g_hdrAction->setCheckable(true);
     g_hdrAction->setEnabled(gpu.isNvidiaRtx);
     g_hdrAction->setChecked(config_GetInt(nullptr, "mpv-nvidia-true-hdr") != 0 && gpu.isNvidiaRtx);
     QObject::connect(g_hdrAction, &QAction::triggered, [](bool checked) {
-        if (auto *e = engine()) {
+        if (auto *e = vlc_mpv::engine()) {
             bool vsr = config_GetInt(nullptr, "mpv-nvidia-vsr-auto") != 0;
             double sc = config_GetFloat(nullptr, "mpv-nvidia-vsr-scale");
             char *m = config_GetPsz(nullptr, "mpv-nvidia-vsr-mode");
@@ -269,62 +305,77 @@ void install_app_features(MainInterface *mi, intf_thread_t *p_intf)
         }
     });
 
-    mpvMenu->addSeparator();
+    rtxMenu->addSeparator();
 
-    /* mpv-exclusive rendering quality controls */
-    g_debandAction = mpvMenu->addAction("Debanding Filter");
+    g_debandAction = rtxMenu->addAction("Debanding Filter");
     g_debandAction->setCheckable(true);
     g_debandAction->setChecked(config_GetInt(nullptr, "mpv-deband") != 0);
     QObject::connect(g_debandAction, &QAction::triggered, [](bool c) {
         config_PutInt(nullptr, "mpv-deband", c ? 1 : 0);
-        if (auto *e = engine()) {
+        if (auto *e = vlc_mpv::engine()) {
             e->setPropertyString("deband", c ? "yes" : "no");
             e->showOsdText(c ? "Deband: ON" : "Deband: OFF");
         }
     });
 
-    g_interpAction = mpvMenu->addAction("Motion Interpolation");
+    g_interpAction = rtxMenu->addAction("Motion Interpolation");
     g_interpAction->setCheckable(true);
     g_interpAction->setChecked(config_GetInt(nullptr, "mpv-interpolation") != 0);
     QObject::connect(g_interpAction, &QAction::triggered, [](bool c) {
         config_PutInt(nullptr, "mpv-interpolation", c ? 1 : 0);
-        if (auto *e = engine()) {
+        if (auto *e = vlc_mpv::engine()) {
             e->setPropertyString("interpolation", c ? "yes" : "no");
             e->showOsdText(c ? "Interpolation: ON" : "Interpolation: OFF");
         }
     });
 
-    QMenu *tmMenu = mpvMenu->addMenu("HDR Tone Mapping");
+    QMenu *tmMenu = rtxMenu->addMenu("HDR Tone Mapping");
     for (const char *tm : {"auto", "bt.2446a", "spline", "bt.2390", "reinhard", "hable", "clip"}) {
         QAction *ta = tmMenu->addAction(tm);
         QObject::connect(ta, &QAction::triggered, [tm]() {
             config_PutPsz(nullptr, "mpv-tone-mapping", tm);
-            if (auto *e = engine()) {
+            if (auto *e = vlc_mpv::engine()) {
                 e->setPropertyString("tone-mapping", tm);
                 e->showOsdText(QString("Tone Mapping: %1").arg(tm));
             }
         });
     }
+}
 
-    g_loudnormAction = mpvMenu->addAction("Audio Loudness Normalization");
+extern "C" void vlc_mpv_populate_audio_menu(QMenu *menu)
+{
+    if (!menu) return;
+    g_loudnormAction = menu->addAction("Audio Loudness Normalization");
     g_loudnormAction->setCheckable(true);
     g_loudnormAction->setChecked(config_GetInt(nullptr, "mpv-loudnorm") != 0);
+    markStaticMenuItem(g_loudnormAction);
     QObject::connect(g_loudnormAction, &QAction::triggered, [](bool c) {
-        if (auto *e = engine()) e->setLoudnorm(c);
+        if (auto *e = vlc_mpv::engine()) e->setLoudnorm(c);
     });
+}
 
-    mpvMenu->addSeparator();
+extern "C" void vlc_mpv_populate_tools_menu(QMenu *menu)
+{
+    if (!menu) return;
+    QMenu *mpvTools = new QMenu("mpv Tools", menu);
+    markStaticMenuItem(menu->addMenu(mpvTools));
 
-    /* mpv-native diagnostics, console & config */
-    QAction *statsAct = mpvMenu->addAction("mpv OSD Stats Overlay\tShift+I");
-    QObject::connect(statsAct, &QAction::triggered, []() { if (auto *e = engine()) e->toggleStatsOverlay(); });
-    QAction *statsDlgAct = mpvMenu->addAction("mpv Live Stats Window...\tCtrl+Shift+I");
-    QObject::connect(statsDlgAct, &QAction::triggered, [mi, p_intf]() { show_mpv_stats_dialog(mi, p_intf); });
-    QAction *consoleAct = mpvMenu->addAction("mpv Command Console...\t`");
-    QObject::connect(consoleAct, &QAction::triggered, [mi, p_intf]() { show_mpv_console_dialog(mi, p_intf); });
-    QAction *confAct = mpvMenu->addAction("Open mpv.conf...");
+    QAction *statsAct = mpvTools->addAction("mpv OSD Stats Overlay\tShift+I");
+    QObject::connect(statsAct, &QAction::triggered, []() {
+        if (auto *e = vlc_mpv::engine()) e->toggleStatsOverlay();
+    });
+    QAction *statsDlgAct = mpvTools->addAction("mpv Live Stats Window...\tCtrl+Shift+I");
+    QObject::connect(statsDlgAct, &QAction::triggered, []() {
+        vlc_mpv::show_mpv_stats_dialog(g_mainWin, g_intfPtr);
+    });
+    QAction *consoleAct = mpvTools->addAction("mpv Command Console...\t`");
+    QObject::connect(consoleAct, &QAction::triggered, []() {
+        vlc_mpv::show_mpv_console_dialog(g_mainWin, g_intfPtr);
+    });
+    mpvTools->addSeparator();
+    QAction *confAct = mpvTools->addAction("Open mpv.conf...");
     QObject::connect(confAct, &QAction::triggered, []() {
-        if (auto *e = engine()) {
+        if (auto *e = vlc_mpv::engine()) {
             QString path = e->userMpvConfPath();
             if (!QFileInfo::exists(path)) {
                 QFile f(path);
@@ -336,16 +387,31 @@ void install_app_features(MainInterface *mi, intf_thread_t *p_intf)
             QDesktopServices::openUrl(QUrl::fromLocalFile(path));
         }
     });
-    mpvMenu->addSeparator();
-    QAction *settingsAct = mpvMenu->addAction("mpv Engine Settings...\tCtrl+Alt+P");
-    QObject::connect(settingsAct, &QAction::triggered, [mi, p_intf]() { show_mpv_settings_dialog(mi, p_intf); });
+    markStaticMenuItem(menu->addSeparator());
 }
 
-} // namespace vlc_mpv
+extern "C" void vlc_mpv_on_prefs_saved(void)
+{
+    vlc_mpv::apply_theme_from_config();
+    if (auto *e = vlc_mpv::engine()) {
+        e->applyAllSettings();
+        e->showOsdText("Preferences saved & applied");
+    }
+    sync_menu_checks();
+}
 
 extern "C" void vlc_mpv_apply_dark_flag(bool dark)
 {
     vlc_mpv::apply_theme(dark ? "dark" : "light");
+}
+
+extern "C" void vlc_mpv_refresh_media_info(void)
+{
+    if (auto *e = vlc_mpv::engine()) {
+        e->refreshTracks();
+        e->refreshMetadata();
+        e->updateStats();
+    }
 }
 
 /* ==================== VLC 3.x Keyboard & Fullscreen Event Filter ==================== */
@@ -491,8 +557,8 @@ bool VlcMpvEventFilter::handleKeyPress(QKeyEvent *ke)
     if (ctrl && !alt && !shift && key == Qt::Key_W) { if (m_intf && m_intf->p_sys && m_intf->p_sys->p_playlist) playlist_Clear(m_intf->p_sys->p_playlist, false); return true; }
     if (ctrl && !alt && !shift && key == Qt::Key_0) { e->setPropertyDouble("sub-scale", 1.0); e->showOsdText("Subtitle Scale: 100%"); return true; }
 
-    /* Skip single-key/Alt shortcuts while typing or in another window/dialog */
-    if (isTextInputFocused()) return false;
+    /* Skip single-key/Alt shortcuts while typing, navigating a popup menu, or in another window/dialog */
+    if (isTextInputFocused() || QApplication::activePopupWidget()) return false;
     QWidget *aw = QApplication::activeWindow();
     if (aw && aw != m_mi) return false;
 

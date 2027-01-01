@@ -689,6 +689,9 @@ void MpvEngine::applyAllSettings()
     applyVideoFilters();
 
     /* Audio */
+    QString audioDev = cfgStr("mpv-audio-device", "auto");
+    if (!audioDev.isEmpty())
+        mpv_set_property_string(m_mpv, "audio-device", audioDev.toUtf8().constData());
     mpv_set_property_string(m_mpv, "audio-channels", cfgStr("mpv-audio-channels", "auto").toUtf8().constData());
     mpv_set_property_string(m_mpv, "audio-pitch-correction", config_GetInt(nullptr, "mpv-audio-pitch-correction") ? "yes" : "no");
     mpv_set_property_string(m_mpv, "audio-exclusive", config_GetInt(nullptr, "mpv-audio-exclusive") ? "yes" : "no");
@@ -733,6 +736,58 @@ void MpvEngine::applyAllSettings()
     setPropertyInt("demuxer-readahead-secs", std::clamp((int64_t)config_GetInt(nullptr, "mpv-cache-secs"), (int64_t)0, (int64_t)3600));
     QString ytdlFmt = cfgStr("mpv-ytdl-format", "bestvideo[height<=?1080]+bestaudio/best");
     mpv_set_property_string(m_mpv, "ytdl-format", ytdlFmt.toUtf8().constData());
+
+    /* GLSL Shaders */
+    applyGlslShaders();
+}
+
+QString MpvEngine::shadersDir() const
+{
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (dir.isEmpty())
+        dir = QDir::homePath() + "/.config/vlc-mpv";
+    QString sdir = QDir::toNativeSeparators(QDir(dir).filePath("shaders"));
+    QDir().mkpath(sdir);
+    return sdir;
+}
+
+QStringList MpvEngine::activeGlslShaders() const
+{
+    QString raw = cfgStr("mpv-glsl-shaders");
+    if (raw.trimmed().isEmpty()) return {};
+    QStringList out;
+    for (const QString &p : raw.split(';', Qt::SkipEmptyParts)) {
+        QString t = p.trimmed();
+        if (!t.isEmpty()) out << QDir::toNativeSeparators(t);
+    }
+    return out;
+}
+
+void MpvEngine::setGlslShaders(const QStringList &paths)
+{
+    QStringList cleaned;
+    for (const QString &p : paths) {
+        QString t = p.trimmed();
+        if (!t.isEmpty() && QFileInfo::exists(t))
+            cleaned << QDir::toNativeSeparators(t);
+    }
+    config_PutPsz(nullptr, "mpv-glsl-shaders", cleaned.join(';').toUtf8().constData());
+    config_SaveConfigFile(nullptr);
+    applyGlslShaders();
+}
+
+void MpvEngine::applyGlslShaders()
+{
+    if (!m_mpv) return;
+    QStringList shaders = activeGlslShaders();
+    const char *clr[] = { "change-list", "glsl-shaders", "clr", "", nullptr };
+    mpv_command(m_mpv, clr);
+    for (const QString &path : shaders) {
+        if (!QFileInfo::exists(path)) continue;
+        QByteArray pb = QDir::fromNativeSeparators(path).toUtf8();
+        const char *app[] = { "change-list", "glsl-shaders", "append", pb.constData(), nullptr };
+        mpv_command(m_mpv, app);
+    }
 }
 
 void MpvEngine::updateAutoVsrForVideoSize(int w, int h)
@@ -1740,6 +1795,31 @@ void MpvEngine::postPLEvent(int eventType, int itemId, int parentId)
         QApplication::postEvent(mim, new PLEvent((PLEvent::PLEventTypes)eventType, itemId, parentId));
 }
 
+static void clear_item_categories(input_item_t *it)
+{
+    if (!it) return;
+    vlc_mutex_lock(&it->lock);
+    for (int i = 0; i < it->i_categories; i++) {
+        auto *cat = it->pp_categories[i];
+        if (cat) {
+            for (int j = 0; j < cat->i_infos; j++) {
+                if (cat->pp_infos[j]) {
+                    free(cat->pp_infos[j]->psz_name);
+                    free(cat->pp_infos[j]->psz_value);
+                    free(cat->pp_infos[j]);
+                }
+            }
+            free(cat->pp_infos);
+            free(cat->psz_name);
+            free(cat);
+        }
+    }
+    free(it->pp_categories);
+    it->pp_categories = nullptr;
+    it->i_categories = 0;
+    vlc_mutex_unlock(&it->lock);
+}
+
 void MpvEngine::refreshTracks()
 {
     if (!m_mpv || !m_input) return;
@@ -1756,14 +1836,19 @@ void MpvEngine::refreshTracks()
     vlc_mpv::var_add_choice_int_internal(in, "audio-es", -1, "Disable");
     vlc_mpv::var_add_choice_int_internal(in, "spu-es", -1, "Disable");
 
+    if (m_currentItem)
+        clear_item_categories(m_currentItem);
+
     bool hasVid = false;
+    int streamIdx = 0;
     if (node.format == MPV_FORMAT_NODE_ARRAY && node.u.list) {
         for (int i = 0; i < node.u.list->num; i++) {
             const mpv_node &el = node.u.list->values[i];
             if (el.format != MPV_FORMAT_NODE_MAP || !el.u.list) continue;
-            QString type, title, lang, codec;
-            int64_t id = -1;
-            bool selected = false;
+            QString type, title, lang, codec, decoderDesc, chanLayout;
+            int64_t id = -1, demuxW = 0, demuxH = 0, demuxCh = 0, demuxSr = 0;
+            double demuxFps = 0.0, demuxBitrate = 0.0;
+            bool selected = false, isDefault = false, isForced = false;
             for (int j = 0; j < el.u.list->num; j++) {
                 const char *k = el.u.list->keys[j];
                 const mpv_node &v = el.u.list->values[j];
@@ -1771,8 +1856,18 @@ void MpvEngine::refreshTracks()
                 else if (strcmp(k, "title") == 0 && v.format == MPV_FORMAT_STRING) title = QString::fromUtf8(v.u.string);
                 else if (strcmp(k, "lang") == 0 && v.format == MPV_FORMAT_STRING) lang = QString::fromUtf8(v.u.string);
                 else if (strcmp(k, "codec") == 0 && v.format == MPV_FORMAT_STRING) codec = QString::fromUtf8(v.u.string);
+                else if (strcmp(k, "decoder-desc") == 0 && v.format == MPV_FORMAT_STRING) decoderDesc = QString::fromUtf8(v.u.string);
+                else if (strcmp(k, "demux-channels") == 0 && v.format == MPV_FORMAT_STRING) chanLayout = QString::fromUtf8(v.u.string);
                 else if (strcmp(k, "id") == 0 && v.format == MPV_FORMAT_INT64) id = v.u.int64;
+                else if (strcmp(k, "demux-w") == 0 && v.format == MPV_FORMAT_INT64) demuxW = v.u.int64;
+                else if (strcmp(k, "demux-h") == 0 && v.format == MPV_FORMAT_INT64) demuxH = v.u.int64;
+                else if (strcmp(k, "demux-channel-count") == 0 && v.format == MPV_FORMAT_INT64) demuxCh = v.u.int64;
+                else if (strcmp(k, "demux-samplerate") == 0 && v.format == MPV_FORMAT_INT64) demuxSr = v.u.int64;
+                else if (strcmp(k, "demux-fps") == 0 && v.format == MPV_FORMAT_DOUBLE) demuxFps = v.u.double_;
+                else if (strcmp(k, "demux-bitrate") == 0 && v.format == MPV_FORMAT_DOUBLE) demuxBitrate = v.u.double_;
                 else if (strcmp(k, "selected") == 0 && v.format == MPV_FORMAT_FLAG) selected = (v.u.flag != 0);
+                else if (strcmp(k, "default") == 0 && v.format == MPV_FORMAT_FLAG) isDefault = (v.u.flag != 0);
+                else if (strcmp(k, "forced") == 0 && v.format == MPV_FORMAT_FLAG) isForced = (v.u.flag != 0);
             }
             if (id < 0) continue;
             QString label = QString("Track %1").arg(id);
@@ -1791,12 +1886,76 @@ void MpvEngine::refreshTracks()
                 vlc_mpv::var_add_choice_int_internal(in, "spu-es", id, lb.constData());
                 if (selected) vlc_mpv::var_set_internal_int(in, "spu-es", id);
             }
+
+            if (m_currentItem) {
+                QByteArray cat = QString("Stream %1").arg(streamIdx++).toUtf8();
+                QString niceType = (type == "video") ? "Video" : (type == "audio") ? "Audio" : (type == "sub") ? "Subtitle" : type;
+                input_item_AddInfo(m_currentItem, cat.constData(), "Type", "%s", niceType.toUtf8().constData());
+                if (!codec.isEmpty())
+                    input_item_AddInfo(m_currentItem, cat.constData(), "Codec", "%s", codec.toUtf8().constData());
+                if (!decoderDesc.isEmpty())
+                    input_item_AddInfo(m_currentItem, cat.constData(), "Decoder", "%s", decoderDesc.toUtf8().constData());
+                if (!title.isEmpty())
+                    input_item_AddInfo(m_currentItem, cat.constData(), "Title", "%s", title.toUtf8().constData());
+                if (!lang.isEmpty())
+                    input_item_AddInfo(m_currentItem, cat.constData(), "Language", "%s", lang.toUtf8().constData());
+                if (demuxW > 0 && demuxH > 0)
+                    input_item_AddInfo(m_currentItem, cat.constData(), "Video resolution", "%lldx%lld", (long long)demuxW, (long long)demuxH);
+                if (demuxFps > 0.0)
+                    input_item_AddInfo(m_currentItem, cat.constData(), "Frame rate", "%.3f", demuxFps);
+                if (!chanLayout.isEmpty())
+                    input_item_AddInfo(m_currentItem, cat.constData(), "Channels", "%s", chanLayout.toUtf8().constData());
+                else if (demuxCh > 0)
+                    input_item_AddInfo(m_currentItem, cat.constData(), "Channels", "%lld", (long long)demuxCh);
+                if (demuxSr > 0)
+                    input_item_AddInfo(m_currentItem, cat.constData(), "Sample rate", "%lld Hz", (long long)demuxSr);
+                if (demuxBitrate > 0.0)
+                    input_item_AddInfo(m_currentItem, cat.constData(), "Bitrate", "%.0f kb/s", demuxBitrate / 1000.0);
+                if (isDefault) input_item_AddInfo(m_currentItem, cat.constData(), "Default", "Yes");
+                if (isForced) input_item_AddInfo(m_currentItem, cat.constData(), "Forced", "Yes");
+                if (selected) input_item_AddInfo(m_currentItem, cat.constData(), "Selected", "Yes");
+            }
         }
     }
     mpv_free_node_contents(&node);
 
+    /* Populate live mpv Engine / Playback / Renderer info category */
+    if (m_currentItem) {
+        MpvLiveStats s = queryLiveStats();
+        const char *engCat = "mpv Engine";
+        if (!s.fileFormat.isEmpty())
+            input_item_AddInfo(m_currentItem, engCat, "Container format", "%s", s.fileFormat.toUtf8().constData());
+        int64_t fsz = getPropertyInt("file-size", 0);
+        if (fsz > 0)
+            input_item_AddInfo(m_currentItem, engCat, "File size", "%.2f MiB", (double)fsz / (1024.0 * 1024.0));
+        if (!s.voCurrent.isEmpty())
+            input_item_AddInfo(m_currentItem, engCat, "Video output", "%s", s.voCurrent.toUtf8().constData());
+        input_item_AddInfo(m_currentItem, engCat, "Hardware decoder", "%s",
+                           s.hwdecCurrent.isEmpty() ? "software" : s.hwdecCurrent.toUtf8().constData());
+        if (!m_gpu.name.isEmpty())
+            input_item_AddInfo(m_currentItem, engCat, "GPU adapter", "%s", m_gpu.name.toUtf8().constData());
+        input_item_AddInfo(m_currentItem, engCat, "NVIDIA RTX VSR", "%s", s.vsrActive ? "Active" : "Off");
+        input_item_AddInfo(m_currentItem, engCat, "NVIDIA RTX Video HDR", "%s", s.trueHdrActive ? "Active" : "Off");
+        if (!s.pixelFormat.isEmpty())
+            input_item_AddInfo(m_currentItem, engCat, "Decoded pixel format", "%s", s.pixelFormat.toUtf8().constData());
+        if (!s.colorspace.isEmpty())
+            input_item_AddInfo(m_currentItem, engCat, "Color space", "%s", s.colorspace.toUtf8().constData());
+        if (s.width > 0 && s.height > 0)
+            input_item_AddInfo(m_currentItem, engCat, "Video buffer dimensions", "%dx%d", s.width, s.height);
+        if (s.displayW > 0 && s.displayH > 0)
+            input_item_AddInfo(m_currentItem, engCat, "Display dimensions", "%dx%d", s.displayW, s.displayH);
+        if (s.fps > 0.0)
+            input_item_AddInfo(m_currentItem, engCat, "Estimated FPS", "%.3f", s.fps);
+        if (!s.audioFormat.isEmpty())
+            input_item_AddInfo(m_currentItem, engCat, "Audio format", "%s", s.audioFormat.toUtf8().constData());
+        QStringList sh = activeGlslShaders();
+        input_item_AddInfo(m_currentItem, engCat, "Active GLSL shaders", "%s",
+                           sh.isEmpty() ? "None" : sh.join(", ").toUtf8().constData());
+    }
+
     m_hasVideo = hasVid;
     postIMEvent(IMEvent::ItemEsChanged, m_currentItem);
+    postIMEvent(IMEvent::InfoChanged, m_currentItem);
     postIMEvent(IMEvent::InterfaceVoutUpdate);
 }
 
@@ -1834,21 +1993,37 @@ void MpvEngine::refreshChapters()
 void MpvEngine::refreshMetadata()
 {
     if (!m_mpv || !m_currentItem) return;
+    QString mediaTitle = getPropertyString("media-title");
+    if (!mediaTitle.isEmpty())
+        input_item_SetMeta(m_currentItem, vlc_meta_Title, mediaTitle.toUtf8().constData());
+
     mpv_node node{};
     if (mpv_get_property(m_mpv, "metadata", MPV_FORMAT_NODE, &node) == 0 &&
         node.format == MPV_FORMAT_NODE_MAP && node.u.list) {
         for (int i = 0; i < node.u.list->num; i++) {
-            QString k = QString::fromUtf8(node.u.list->keys[i]).toLower();
+            QString rawKey = QString::fromUtf8(node.u.list->keys[i]);
+            QString k = rawKey.toLower();
             const mpv_node &v = node.u.list->values[i];
             if (v.format != MPV_FORMAT_STRING || !v.u.string) continue;
             if (k == "title") input_item_SetTitle(m_currentItem, v.u.string);
-            else if (k == "artist") input_item_SetArtist(m_currentItem, v.u.string);
+            else if (k == "artist" || k == "album_artist") input_item_SetArtist(m_currentItem, v.u.string);
             else if (k == "album") input_item_SetAlbum(m_currentItem, v.u.string);
             else if (k == "genre") input_item_SetGenre(m_currentItem, v.u.string);
             else if (k == "date" || k == "year") input_item_SetDate(m_currentItem, v.u.string);
-            else if (k == "comment" || k == "description") input_item_SetDescription(m_currentItem, v.u.string);
+            else if (k == "comment" || k == "description" || k == "synopsis") input_item_SetDescription(m_currentItem, v.u.string);
             else if (k == "track") input_item_SetTrackNum(m_currentItem, v.u.string);
+            else if (k == "tracktotal" || k == "track_total") input_item_SetMeta(m_currentItem, vlc_meta_TrackTotal, v.u.string);
             else if (k == "copyright") input_item_SetCopyright(m_currentItem, v.u.string);
+            else if (k == "publisher") input_item_SetMeta(m_currentItem, vlc_meta_Publisher, v.u.string);
+            else if (k == "encoder" || k == "encoded_by" || k == "writing_library") input_item_SetMeta(m_currentItem, vlc_meta_EncodedBy, v.u.string);
+            else if (k == "language") input_item_SetMeta(m_currentItem, vlc_meta_Language, v.u.string);
+            else if (k == "icy-title") input_item_SetMeta(m_currentItem, vlc_meta_NowPlaying, v.u.string);
+            else if (k == "disc") input_item_SetMeta(m_currentItem, vlc_meta_DiscNumber, v.u.string);
+            else if (m_currentItem->p_meta) {
+                vlc_mutex_lock(&m_currentItem->lock);
+                vlc_meta_AddExtra(m_currentItem->p_meta, rawKey.toUtf8().constData(), v.u.string);
+                vlc_mutex_unlock(&m_currentItem->lock);
+            }
         }
         mpv_free_node_contents(&node);
     }
@@ -1867,16 +2042,40 @@ void MpvEngine::refreshAudioDevices()
 void MpvEngine::updateStats()
 {
     if (!m_mpv || !m_currentItem || !m_currentItem->p_stats) return;
-    double vbr = 0, abr = 0;
-    int64_t dropped = 0;
+    double vbr = 0, abr = 0, fps = 0, pos = 0;
+    int64_t dropped = 0, decDropped = 0, fileSize = 0, cacheBytes = 0;
     mpv_get_property(m_mpv, "video-bitrate", MPV_FORMAT_DOUBLE, &vbr);
     mpv_get_property(m_mpv, "audio-bitrate", MPV_FORMAT_DOUBLE, &abr);
+    mpv_get_property(m_mpv, "estimated-vf-fps", MPV_FORMAT_DOUBLE, &fps);
+    mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &pos);
     mpv_get_property(m_mpv, "frame-drop-count", MPV_FORMAT_INT64, &dropped);
+    mpv_get_property(m_mpv, "decoder-frame-drop-count", MPV_FORMAT_INT64, &decDropped);
+    mpv_get_property(m_mpv, "file-size", MPV_FORMAT_INT64, &fileSize);
+    mpv_get_property(m_mpv, "demuxer-cache-state/fw-bytes", MPV_FORMAT_INT64, &cacheBytes);
+
+    int64_t totalRead = fileSize > 0 && m_position.load() > 0.0
+        ? (int64_t)((double)fileSize * std::clamp(m_position.load(), 0.0, 1.0))
+        : cacheBytes;
+    int64_t estFrames = (fps > 0.0 && pos > 0.0) ? (int64_t)(fps * pos) : 0;
+    int64_t estAudioBlocks = pos > 0.0 ? (int64_t)(pos * 43.0) : 0;
+
     auto *st = m_currentItem->p_stats;
     vlc_mutex_lock(&st->lock);
-    st->f_demux_bitrate = (float)((vbr + abr) / 8000.0);
+    st->i_read_bytes = totalRead;
+    st->i_demux_read_bytes = totalRead + cacheBytes;
+    /* InfoPanels multiplies by 8000 to display kb/s */
+    st->f_input_bitrate = (float)((vbr + abr) / 8000000.0);
+    st->f_demux_bitrate = (float)((vbr + abr) / 8000000.0);
+    st->i_demux_corrupted = 0;
+    st->i_demux_discontinuity = decDropped;
+    st->i_decoded_video = estFrames;
+    st->i_displayed_pictures = std::max((int64_t)0, estFrames - dropped);
     st->i_lost_pictures = dropped;
+    st->i_decoded_audio = estAudioBlocks;
+    st->i_played_abuffers = estAudioBlocks;
+    st->i_lost_abuffers = 0;
     vlc_mutex_unlock(&st->lock);
+    postIMEvent(IMEvent::StatisticsUpdate, m_currentItem);
 }
 
 void MpvEngine::handleEvent(const mpv_event *ev)
@@ -1943,6 +2142,14 @@ void MpvEngine::handleEvent(const mpv_event *ev)
                 m_position = (len > 0) ? std::clamp((double)m_timeUs.load() / (double)len, 0.0, 1.0) : 0.0;
                 syncInputStateVars();
                 postIMEvent(IMEvent::PositionUpdate);
+                {
+                    int64_t nowMs = QDateTime::currentMSecsSinceEpoch();
+                    static std::atomic<int64_t> s_lastStatsMs{0};
+                    if (nowMs - s_lastStatsMs.load() >= 1000) {
+                        s_lastStatsMs.store(nowMs);
+                        updateStats();
+                    }
+                }
                 if (len > 0) {
                     checkAndPromptResume();
                     saveCurrentResumeTime(false);
