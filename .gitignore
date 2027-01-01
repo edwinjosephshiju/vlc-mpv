@@ -1,0 +1,36 @@
+# Build outputs
+build/
+build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+build.ninja
+.ninja_*
+*.o
+*.obj
+*.a
+*.lib
+*.dll
+*.exe
+
+# Logs and temporary files
+build_log.txt
+*.log
+*.tmp
+*.bak
+*.swp
+*~
+
+# Local test media and user configs
+test_sample.mp4
+*.ini
+*.conf
+
+# IDE / OS
+.vscode/
+.idea/
+*.user
+Thumbs.db
+Desktop.ini
+.DS_Store
