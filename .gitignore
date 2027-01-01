@@ -1,6 +1,9 @@
 # Build outputs
 build/
 build-*/
+dist/
+installer/output/
+installer/assets/
 CMakeFiles/
 CMakeCache.txt
 cmake_install.cmake
