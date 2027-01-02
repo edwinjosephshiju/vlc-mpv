@@ -30,6 +30,14 @@
 
 ## Preview
 
+<p align="center">
+  <a href="./docs/assets/promo.mp4">
+    <img src="./docs/assets/promo.gif" alt="mpv for VideoLAN promo video — VLC 3.0.25 Qt UI powered by libmpv 0.42.0" width="100%" />
+  </a>
+  <br />
+  <sub><strong>15-second Promo</strong> — click to watch/download the HD MP4 (<a href="./docs/assets/promo.mp4">1280×720 @ 30 fps</a>)</sub>
+</p>
+
 <table>
   <tr>
     <td align="center" width="50%">
